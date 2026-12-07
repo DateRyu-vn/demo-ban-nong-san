@@ -145,7 +145,7 @@ code {
 }
 .content {
   padding: 24px 28px 48px;
-  max-width: 1440px;
+  max-width: 100%;
   margin: 0 auto; /* màn hình rộng: căn giữa, không dồn sang trái */
 }
 
