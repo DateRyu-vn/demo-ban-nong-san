@@ -1,0 +1,508 @@
+// CSDL demo bán sỉ nông sản – Nông sản Phù Sa (công ty giả)
+// Giải thích thiết kế: docs/csdl.md
+//
+// Quy ước:
+// - Khối lượng luôn lưu bằng KG, kiểu Int (số nguyên) để không có sai số.
+// - Tiền lưu bằng Decimal(15,0): đơn vị VND, không có phần lẻ, không dùng float.
+// - Giá bán tính theo TẤN (giá/tấn), vì nông sản sỉ báo giá theo tấn.
+// - Tên bảng/cột trong PostgreSQL dạng snake_case (@@map / @map).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────── Người dùng, nhật ký ───────────────────────────
+
+enum Role {
+  OWNER // Chủ: toàn quyền, duyệt vượt hạn mức công nợ
+  ACCOUNTANT // Kế toán: thanh toán, công nợ, báo cáo
+  SALES // Kinh doanh: khách hàng, báo giá, đơn hàng
+  WAREHOUSE // Kho: nhập lô, phiếu giao, phiếu cân
+}
+
+model User {
+  id           Int      @id @default(autoincrement())
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  fullName     String   @map("full_name")
+  role         Role
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  quotes               Quote[]           @relation("QuoteCreatedBy")
+  ordersCreated        Order[]           @relation("OrderCreatedBy")
+  ordersApproved       Order[]           @relation("OrderCreditApprovedBy")
+  lotsReceived         Lot[]
+  stockMovements       StockMovement[]
+  deliveries           Delivery[]
+  paymentsRecorded     Payment[]
+  priceListItems       PriceListItem[]
+  auditLogs            AuditLog[]
+  adjustmentsRequested StockAdjustment[] @relation("AdjustmentRequestedBy")
+  adjustmentsReviewed  StockAdjustment[] @relation("AdjustmentReviewedBy")
+  settingsUpdated      AppSetting[]
+
+  @@map("users")
+}
+
+// Nhật ký thao tác quan trọng: xác nhận đơn, huỷ đơn, ghi thanh toán, duyệt vượt hạn mức...
+model AuditLog {
+  id         BigInt   @id @default(autoincrement())
+  userId     Int?     @map("user_id")
+  action     String // vd: ORDER_CONFIRM, PAYMENT_CREATE, CREDIT_OVERRIDE
+  entityType String   @map("entity_type") // vd: Order, Payment
+  entityId   String   @map("entity_id")
+  detail     Json? // dữ liệu kèm theo (trước/sau, số tiền...)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// Cài đặt hệ thống dạng khoá–giá trị (vd: adjustmentRequiresApproval = true).
+// Danh sách khoá hợp lệ và giá trị mặc định nằm trong code: src/settings/settings.service.ts
+model AppSetting {
+  key         String   @id
+  value       Json
+  updatedById Int?     @map("updated_by_id")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  updatedBy User? @relation(fields: [updatedById], references: [id])
+
+  @@map("app_settings")
+}
+
+// ─────────────────────────── Sản phẩm, bảng giá ───────────────────────────
+
+enum ProductCategory {
+  RICE_BRAN // Cám gạo
+  PELLET_BRAN // Cám ép viên
+  BROKEN_RICE // Tấm
+  RICE // Gạo
+  BY_PRODUCT // Phụ phẩm khác (trấu...)
+}
+
+enum SaleUnit {
+  KG
+  TON // tấn
+  BAG_50KG // bao 50 kg
+}
+
+model Product {
+  id          Int             @id @default(autoincrement())
+  code        String          @unique // vd: CAM-LAU-01
+  slug        String          @unique // dùng cho URL trang công khai
+  name        String
+  nameEn      String?         @map("name_en") // cho khách xuất khẩu
+  category    ProductCategory
+  description String?
+  saleUnit    SaleUnit        @default(TON) @map("sale_unit") // đơn vị hiển thị khi bán
+  kgPerUnit   Int             @default(1000) @map("kg_per_unit") // 1 đơn vị bán = bao nhiêu kg
+
+  // Chỉ tiêu chất lượng CAM KẾT (tiêu chuẩn sản phẩm). Chỉ tiêu thực tế nằm ở từng lô.
+  fatPct      Decimal? @map("fat_pct") @db.Decimal(5, 2) // độ béo %
+  starchPct   Decimal? @map("starch_pct") @db.Decimal(5, 2) // tinh bột %
+  moisturePct Decimal? @map("moisture_pct") @db.Decimal(5, 2) // độ ẩm % (tối đa)
+
+  listPricePerTon Decimal  @map("list_price_per_ton") @db.Decimal(15, 0) // giá niêm yết / tấn
+  minStockKg      Int      @default(0) @map("min_stock_kg") // dưới mức này thì cảnh báo tồn thấp
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  priceListItems PriceListItem[]
+  lots           Lot[]
+  quoteRequests  QuoteRequest[]
+  quoteItems     QuoteItem[]
+  orderItems     OrderItem[]
+
+  @@map("products")
+}
+
+// Nhóm giá của khách. Mỗi nhóm có giá riêng trong bảng giá.
+enum PriceGroup {
+  DEALER_L1 // đại lý cấp 1
+  DEALER_L2 // đại lý cấp 2
+  FACTORY // nhà máy thức ăn chăn nuôi
+  RETAIL // khách lẻ, trang trại nhỏ
+}
+
+// Bảng giá có hiệu lực theo ngày: không sửa giá cũ, mà thêm dòng mới với effectiveFrom mới.
+// Giá đang áp dụng = dòng có effectiveFrom lớn nhất mà <= ngày hôm nay.
+model PriceListItem {
+  id            Int        @id @default(autoincrement())
+  productId     Int        @map("product_id")
+  priceGroup    PriceGroup @map("price_group")
+  pricePerTon   Decimal    @map("price_per_ton") @db.Decimal(15, 0)
+  effectiveFrom DateTime   @map("effective_from") @db.Date
+  note          String?
+  createdById   Int?       @map("created_by_id")
+  createdAt     DateTime   @default(now()) @map("created_at")
+
+  product   Product @relation(fields: [productId], references: [id])
+  createdBy User?   @relation(fields: [createdById], references: [id])
+
+  @@unique([productId, priceGroup, effectiveFrom])
+  @@map("price_list_items")
+}
+
+// ─────────────────────────── Khách hàng ───────────────────────────
+
+model Customer {
+  id              Int        @id @default(autoincrement())
+  code            String     @unique // vd: KH0001
+  name            String // tên đại lý / nhà máy / trang trại
+  contactName     String?    @map("contact_name")
+  phone           String // dùng để khách tra cứu đơn (cùng mã đơn)
+  email           String?
+  taxCode         String?    @map("tax_code")
+  address         String?
+  province        String?
+  priceGroup      PriceGroup @default(RETAIL) @map("price_group")
+  creditLimit     Decimal    @default(0) @map("credit_limit") @db.Decimal(15, 0) // hạn mức công nợ
+  paymentTermDays Int        @default(0) @map("payment_term_days") // số ngày được nợ kể từ khi hoàn tất đơn
+  note            String?
+  isActive        Boolean    @default(true) @map("is_active")
+  createdAt       DateTime   @default(now()) @map("created_at")
+
+  quoteRequests QuoteRequest[]
+  quotes        Quote[]
+  orders        Order[]
+  payments      Payment[]
+
+  @@index([phone])
+  @@map("customers")
+}
+
+// ─────────────────────────── Kho theo lô ───────────────────────────
+
+// Một lô = một mẻ sản xuất/nhập kho của một sản phẩm, có chỉ tiêu chất lượng THỰC TẾ riêng.
+// Ràng buộc CHECK (thêm bằng SQL trong migration):
+//   received_kg > 0  và  0 <= reserved_kg <= on_hand_kg
+// → CSDL tự từ chối mọi thao tác làm tồn âm hoặc giữ hàng nhiều hơn số đang có.
+model Lot {
+  id             Int       @id @default(autoincrement())
+  code           String    @unique // vd: L-CAM-LAU-01-261105
+  productId      Int       @map("product_id")
+  productionDate DateTime  @map("production_date") @db.Date
+  expiryDate     DateTime? @map("expiry_date") @db.Date // cám gạo nhanh ôi dầu nên có hạn dùng
+
+  fatPct      Decimal? @map("fat_pct") @db.Decimal(5, 2)
+  starchPct   Decimal? @map("starch_pct") @db.Decimal(5, 2)
+  moisturePct Decimal? @map("moisture_pct") @db.Decimal(5, 2)
+
+  receivedKg Int @map("received_kg") // khối lượng nhập ban đầu
+  onHandKg   Int @map("on_hand_kg") // đang thực có trong kho
+  reservedKg Int @default(0) @map("reserved_kg") // đã giữ cho đơn đã xác nhận nhưng chưa giao
+  // Có thể bán thêm = onHandKg - reservedKg
+
+  receivedById Int?     @map("received_by_id")
+  receivedAt   DateTime @default(now()) @map("received_at")
+  note         String?
+
+  product       Product           @relation(fields: [productId], references: [id])
+  receivedBy    User?             @relation(fields: [receivedById], references: [id])
+  movements     StockMovement[]
+  allocations   OrderAllocation[]
+  deliveryLines DeliveryLine[]
+  adjustments   StockAdjustment[]
+
+  @@index([productId, productionDate])
+  @@map("lots")
+}
+
+enum AdjustmentStatus {
+  PENDING // chờ Chủ duyệt
+  APPROVED // đã áp dụng vào tồn kho
+  REJECTED // Chủ từ chối
+}
+
+// Phiếu kiểm kê. Nếu cài đặt "kiểm kê cần Chủ duyệt" đang tắt, phiếu được duyệt tự động ngay khi tạo.
+// Mỗi lô chỉ có tối đa MỘT phiếu đang chờ (unique index có điều kiện, viết tay trong migration).
+model StockAdjustment {
+  id            Int              @id @default(autoincrement())
+  lotId         Int              @map("lot_id")
+  systemKg      Int              @map("system_kg") // số trên hệ thống lúc đếm
+  countedKg     Int              @map("counted_kg") // số đếm được
+  deltaKg       Int              @map("delta_kg") // = counted - system, áp vào tồn khi duyệt
+  reason        String
+  status        AdjustmentStatus @default(PENDING)
+  requestedById Int              @map("requested_by_id")
+  requestedAt   DateTime         @default(now()) @map("requested_at")
+  reviewedById  Int?             @map("reviewed_by_id")
+  reviewedAt    DateTime?        @map("reviewed_at")
+  reviewNote    String?          @map("review_note")
+
+  lot         Lot   @relation(fields: [lotId], references: [id])
+  requestedBy User  @relation("AdjustmentRequestedBy", fields: [requestedById], references: [id])
+  reviewedBy  User? @relation("AdjustmentReviewedBy", fields: [reviewedById], references: [id])
+
+  @@index([status, requestedAt])
+  @@map("stock_adjustments")
+}
+
+enum StockMovementType {
+  RECEIPT // nhập lô:            on_hand +
+  RESERVE // giữ hàng cho đơn:   reserved +
+  RELEASE // bỏ giữ (huỷ đơn):   reserved -
+  ISSUE // xuất giao (theo cân): on_hand -, reserved -
+  ADJUST // điều chỉnh kiểm kê: on_hand ± (qty_kg có thể âm)
+}
+
+// Lịch sử kho: MỌI thay đổi số lượng của lô đều ghi một dòng ở đây (chỉ thêm, không sửa/xoá).
+model StockMovement {
+  id          BigInt            @id @default(autoincrement())
+  lotId       Int               @map("lot_id")
+  type        StockMovementType
+  qtyKg       Int               @map("qty_kg") // dương, trừ ADJUST có thể âm
+  orderId     Int?              @map("order_id")
+  deliveryId  Int?              @map("delivery_id")
+  note        String?
+  createdById Int?              @map("created_by_id")
+  createdAt   DateTime          @default(now()) @map("created_at")
+
+  lot       Lot       @relation(fields: [lotId], references: [id])
+  order     Order?    @relation(fields: [orderId], references: [id])
+  delivery  Delivery? @relation(fields: [deliveryId], references: [id])
+  createdBy User?     @relation(fields: [createdById], references: [id])
+
+  @@index([lotId, createdAt])
+  @@index([orderId])
+  @@map("stock_movements")
+}
+
+// ─────────────────────────── Quy trình bán ───────────────────────────
+
+enum QuoteRequestStatus {
+  NEW // mới gửi từ web
+  QUOTED // đã lập báo giá
+  REJECTED // không xử lý (spam, ngoài khả năng cung cấp)
+}
+
+// Yêu cầu báo giá khách gửi từ trang công khai (chưa chắc đã là khách trong hệ thống).
+model QuoteRequest {
+  id              Int                @id @default(autoincrement())
+  contactName     String             @map("contact_name")
+  companyName     String?            @map("company_name")
+  phone           String
+  email           String?
+  productId       Int?               @map("product_id")
+  quantityKg      Int                @map("quantity_kg") // form nhập tấn, lưu đổi ra kg
+  deliveryAddress String?            @map("delivery_address")
+  message         String?
+  status          QuoteRequestStatus @default(NEW)
+  customerId      Int?               @map("customer_id") // gắn với khách khi nhân viên xử lý
+  createdAt       DateTime           @default(now()) @map("created_at")
+
+  product  Product?  @relation(fields: [productId], references: [id])
+  customer Customer? @relation(fields: [customerId], references: [id])
+  quotes   Quote[]
+
+  @@index([status, createdAt])
+  @@map("quote_requests")
+}
+
+enum QuoteStatus {
+  DRAFT // đang soạn
+  SENT // đã gửi khách
+  ACCEPTED // khách đồng ý → tạo đơn
+  REJECTED // khách từ chối
+  EXPIRED // quá hạn hiệu lực
+}
+
+model Quote {
+  id              Int         @id @default(autoincrement())
+  code            String      @unique // vd: BG-2611-0007
+  customerId      Int         @map("customer_id")
+  quoteRequestId  Int?        @map("quote_request_id")
+  status          QuoteStatus @default(DRAFT)
+  validUntil      DateTime    @map("valid_until") @db.Date
+  deliveryAddress String?     @map("delivery_address")
+  shippingFee     Decimal     @default(0) @map("shipping_fee") @db.Decimal(15, 0)
+  totalAmount     Decimal     @map("total_amount") @db.Decimal(15, 0)
+  note            String?
+  createdById     Int         @map("created_by_id")
+  createdAt       DateTime    @default(now()) @map("created_at")
+
+  customer     Customer      @relation(fields: [customerId], references: [id])
+  quoteRequest QuoteRequest? @relation(fields: [quoteRequestId], references: [id])
+  createdBy    User          @relation("QuoteCreatedBy", fields: [createdById], references: [id])
+  items        QuoteItem[]
+  order        Order?
+
+  @@map("quotes")
+}
+
+model QuoteItem {
+  id          Int     @id @default(autoincrement())
+  quoteId     Int     @map("quote_id")
+  productId   Int     @map("product_id")
+  quantityKg  Int     @map("quantity_kg")
+  pricePerTon Decimal @map("price_per_ton") @db.Decimal(15, 0) // giá chào (có thể khác bảng giá)
+  lineAmount  Decimal @map("line_amount") @db.Decimal(15, 0)
+
+  quote   Quote   @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id])
+
+  @@map("quote_items")
+}
+
+enum OrderStatus {
+  PENDING // mới tạo, chưa giữ hàng
+  CONFIRMED // đã xác nhận, đã giữ hàng theo lô
+  DELIVERING // đã giao ít nhất một chuyến, chưa xong
+  COMPLETED // giao xong, chốt khối lượng thực tế → phát sinh công nợ
+  CANCELLED // huỷ (bỏ giữ hàng)
+}
+
+model Order {
+  id              Int         @id @default(autoincrement())
+  code            String      @unique // vd: DH-2611-0042
+  customerId      Int         @map("customer_id")
+  quoteId         Int?        @unique @map("quote_id") // một báo giá chỉ sinh tối đa một đơn
+  status          OrderStatus @default(PENDING)
+  deliveryAddress String?     @map("delivery_address")
+
+  // Tiền: totalAmount = tổng lineAmount + shippingFee.
+  // Trước khi hoàn tất: tính theo khối lượng đặt; khi hoàn tất: tính lại theo khối lượng cân thực tế.
+  shippingFee Decimal @default(0) @map("shipping_fee") @db.Decimal(15, 0)
+  totalAmount Decimal @default(0) @map("total_amount") @db.Decimal(15, 0)
+  paidAmount  Decimal @default(0) @map("paid_amount") @db.Decimal(15, 0) // cộng dồn từ Payment, cập nhật cùng transaction
+  // Còn nợ của đơn = totalAmount - paidAmount (chỉ tính khi status = COMPLETED)
+
+  orderedAt   DateTime  @default(now()) @map("ordered_at")
+  confirmedAt DateTime? @map("confirmed_at")
+  completedAt DateTime? @map("completed_at")
+  dueDate     DateTime? @map("due_date") @db.Date // = ngày hoàn tất + paymentTermDays của khách
+
+  // Duyệt vượt hạn mức công nợ (chỉ Chủ)
+  creditApprovedById Int?      @map("credit_approved_by_id")
+  creditApprovedAt   DateTime? @map("credit_approved_at")
+
+  cancelReason String?  @map("cancel_reason")
+  note         String?
+  createdById  Int      @map("created_by_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  customer         Customer        @relation(fields: [customerId], references: [id])
+  quote            Quote?          @relation(fields: [quoteId], references: [id])
+  createdBy        User            @relation("OrderCreatedBy", fields: [createdById], references: [id])
+  creditApprovedBy User?           @relation("OrderCreditApprovedBy", fields: [creditApprovedById], references: [id])
+  items            OrderItem[]
+  deliveries       Delivery[]
+  payments         Payment[]
+  stockMovements   StockMovement[]
+
+  @@index([customerId, status])
+  @@index([status, dueDate])
+  @@index([orderedAt])
+  @@map("orders")
+}
+
+// Dòng đơn: LƯU GIÁ TẠI THỜI ĐIỂM BÁN, không tham chiếu bảng giá.
+model OrderItem {
+  id          Int     @id @default(autoincrement())
+  orderId     Int     @map("order_id")
+  productId   Int     @map("product_id")
+  quantityKg  Int     @map("quantity_kg") // khối lượng đặt
+  deliveredKg Int     @default(0) @map("delivered_kg") // cộng dồn khối lượng cân thực tế
+  pricePerTon Decimal @map("price_per_ton") @db.Decimal(15, 0) // giá chốt khi tạo đơn
+  lineAmount  Decimal @map("line_amount") @db.Decimal(15, 0) // = kg * giá/tấn / 1000 (làm tròn đồng)
+
+  order         Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product       Product           @relation(fields: [productId], references: [id])
+  allocations   OrderAllocation[]
+  deliveryLines DeliveryLine[]
+
+  @@map("order_items")
+}
+
+// Giữ hàng: một dòng đơn có thể được giữ từ nhiều lô (lô cũ trước – FIFO).
+model OrderAllocation {
+  id          Int @id @default(autoincrement())
+  orderItemId Int @map("order_item_id")
+  lotId       Int @map("lot_id")
+  reservedKg  Int @map("reserved_kg") // còn đang giữ (giảm dần khi xuất giao)
+
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  lot       Lot       @relation(fields: [lotId], references: [id])
+
+  @@unique([orderItemId, lotId])
+  @@map("order_allocations")
+}
+
+// Phiếu giao kiêm phiếu cân: một chuyến xe. Đơn 20 tấn có thể giao bằng nhiều chuyến.
+model Delivery {
+  id           Int      @id @default(autoincrement())
+  code         String   @unique // vd: PG-2611-0031
+  orderId      Int      @map("order_id")
+  vehiclePlate String   @map("vehicle_plate") // biển số xe
+  driverName   String?  @map("driver_name")
+  grossKg      Int      @map("gross_kg") // cân cả xe và hàng
+  tareKg       Int      @map("tare_kg") // cân xe rỗng
+  netKg        Int      @map("net_kg") // = gross - tare = tổng các dòng giao
+  weighedAt    DateTime @default(now()) @map("weighed_at")
+  note         String?
+  createdById  Int      @map("created_by_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  order          Order           @relation(fields: [orderId], references: [id])
+  createdBy      User            @relation(fields: [createdById], references: [id])
+  lines          DeliveryLine[]
+  stockMovements StockMovement[]
+
+  @@map("deliveries")
+}
+
+// Chi tiết chuyến giao: giao bao nhiêu kg của dòng đơn nào, lấy từ lô nào.
+model DeliveryLine {
+  id          Int @id @default(autoincrement())
+  deliveryId  Int @map("delivery_id")
+  orderItemId Int @map("order_item_id")
+  lotId       Int @map("lot_id")
+  qtyKg       Int @map("qty_kg")
+
+  delivery  Delivery  @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id])
+  lot       Lot       @relation(fields: [lotId], references: [id])
+
+  @@map("delivery_lines")
+}
+
+// ─────────────────────────── Thanh toán, công nợ ───────────────────────────
+
+enum PaymentMethod {
+  CASH // tiền mặt
+  BANK_TRANSFER // chuyển khoản
+}
+
+// Mỗi lần thu tiền gắn với một đơn (thanh toán một phần hoặc đủ).
+// Ghi Payment và cộng Order.paidAmount trong CÙNG một transaction.
+model Payment {
+  id          Int           @id @default(autoincrement())
+  code        String        @unique // vd: PT-2611-0019
+  customerId  Int           @map("customer_id")
+  orderId     Int           @map("order_id")
+  amount      Decimal       @db.Decimal(15, 0) // > 0
+  method      PaymentMethod
+  reference   String? // số giao dịch ngân hàng
+  paidAt      DateTime      @map("paid_at")
+  note        String?
+  createdById Int           @map("created_by_id")
+  createdAt   DateTime      @default(now()) @map("created_at")
+
+  customer  Customer @relation(fields: [customerId], references: [id])
+  order     Order    @relation(fields: [orderId], references: [id])
+  createdBy User     @relation(fields: [createdById], references: [id])
+
+  @@index([customerId, paidAt])
+  @@index([orderId])
+  @@map("payments")
+}

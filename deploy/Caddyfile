@@ -1,0 +1,21 @@
+# Caddy: cổng vào duy nhất từ Internet.
+# SITE_ADDRESS là tên miền (vd demo.example.com, hoặc 140-238-1-2.sslip.io theo IP máy):
+# Caddy tự xin và gia hạn chứng chỉ HTTPS miễn phí (Let's Encrypt), tự chuyển http → https.
+# Chạy thử trên máy thì đặt SITE_ADDRESS=http://localhost (không HTTPS).
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	header {
+		# Trình duyệt chỉ dùng HTTPS cho trang này trong 1 năm
+		Strict-Transport-Security "max-age=31536000"
+		# Không cho trang khác nhúng trang này vào khung (chống clickjacking)
+		X-Frame-Options "DENY"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Caddy tự đặt X-Forwarded-For = IP thật của người dùng (bỏ giá trị người dùng tự gửi lên).
+	# Web chuyển tiếp IP này cho API để giới hạn số lần đăng nhập theo IP.
+	reverse_proxy web:5101
+}

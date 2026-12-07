@@ -1,0 +1,23 @@
+{
+  "name": "web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Web Next.js (trang quản trị + trang công khai) cho demo Nông sản Phù Sa",
+  "scripts": {
+    "dev": "dotenv -e ../../.env -- next dev -p 5101",
+    "build": "dotenv -e ../../.env -- next build",
+    "start": "dotenv -e ../../.env -- next start -p 5101"
+  },
+  "dependencies": {
+    "next": "15.5.29",
+    "react": "^19.1.10",
+    "react-dom": "^19.1.10"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "dotenv-cli": "^11.1.0",
+    "typescript": "~5.9.3"
+  }
+}

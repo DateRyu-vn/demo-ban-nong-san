@@ -1,0 +1,23 @@
+node_modules/
+dist/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Biến môi trường thật (chỉ commit .env.example)
+.env
+.env.*
+!.env.example
+!.env.production.example
+
+# Hệ điều hành, editor
+.DS_Store
+.vscode/
+.idea/
+*.log
+backups/
+
+# Ghi chú kế hoạch cá nhân (không đưa lên kho công khai)
+KE-HOACH.md
