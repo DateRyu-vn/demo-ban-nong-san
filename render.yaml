@@ -21,5 +21,8 @@ services:
         generateValue: true # Render tự sinh chuỗi ngẫu nhiên
       - key: JWT_EXPIRES_IN
         value: 8h
-      - key: TRUST_PROXY # API đứng sau 1 tầng proxy của Render
-        value: "1"
+      # Trên Render, yêu cầu đi qua: Cloudflare → máy cân bằng tải nội bộ → API, X-Forwarded-For có dạng
+      # "IP người dùng, IP Cloudflare, 10.x.x.x". Tin 3 tầng từ phải sang để req.ip là IP người dùng;
+      # IP giả do người gọi tự gửi nằm bên trái nên bị bỏ qua. Kiểm tra bằng GET /api/health/ip.
+      - key: TRUST_PROXY
+        value: "3"
