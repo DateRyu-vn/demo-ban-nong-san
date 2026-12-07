@@ -19,8 +19,8 @@ jobs:
     steps:
       - name: Kiểm tra đã khai báo DATABASE_URL
         run: test -n "$DATABASE_URL" || { echo "Chưa có secret DATABASE_URL"; exit 1; }
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm

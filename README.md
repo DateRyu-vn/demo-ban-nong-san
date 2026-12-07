@@ -4,6 +4,9 @@
 
 > **"Nông sản Phù Sa" là công ty giả. Toàn bộ dữ liệu là dữ liệu giả sinh bằng seed.**
 
+**Bản demo:** https://demo-ban-nong-san.vercel.app (trang khách) · https://demo-ban-nong-san.vercel.app/dang-nhap (quản trị, tài khoản demo ở mục [Tài khoản demo](#tài-khoản-demo)).
+Dữ liệu tự đưa về ban đầu lúc 3 giờ sáng mỗi ngày. API chạy gói miễn phí nên lần mở đầu sau một lúc không ai dùng có thể chờ 30–60 giây.
+
 ## Công nghệ
 
 - Monorepo npm workspaces
