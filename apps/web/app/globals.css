@@ -145,7 +145,8 @@ code {
 }
 .content {
   padding: 24px 28px 48px;
-  max-width: 1280px;
+  max-width: 1440px;
+  margin: 0 auto; /* màn hình rộng: căn giữa, không dồn sang trái */
 }
 
 @media (max-width: 860px) {
@@ -199,7 +200,8 @@ code {
   grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
 }
 .grid-4 {
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  /* tối đa 4 cột (8 thẻ chia đều 2 hàng), hẹp hơn thì tự xuống ít cột */
+  grid-template-columns: repeat(auto-fit, minmax(max(200px, calc((100% - 3 * 18px) / 4)), 1fr));
 }
 
 .kpi {
