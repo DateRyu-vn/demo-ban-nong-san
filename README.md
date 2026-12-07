@@ -261,6 +261,7 @@ Chạy thử cả cụm trên máy mình (không HTTPS): tạo một file env v�
 | `npm run db:migrate` | Áp migration (và tạo migration mới khi sửa `schema.prisma`) |
 | `npm run db:seed` | Xoá dữ liệu và sinh lại dữ liệu giả |
 | `npm run db:reset` | Xoá sạch CSDL, chạy lại toàn bộ migration và seed |
+| `npm run neon:seed` | Cập nhật cấu trúc và nạp lại dữ liệu demo lên **Neon** (dùng `DATABASE_URL_UNPOOLED`; xoá dữ liệu cũ trên Neon) |
 | `npm run db:studio -w apps/api` | Mở Prisma Studio để xem dữ liệu |
 | `npm test` | Kiểm thử đơn vị API (Jest, không cần CSDL) |
 | `npm run test:int` | Kiểm thử tích hợp trên PostgreSQL thật (CSDL `nongsan_phusa_test`), gồm bài **20 yêu cầu tranh 5 tấn**, API công khai, báo cáo, giới hạn số lần thử |

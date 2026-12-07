@@ -16,6 +16,7 @@
     "db:seed": "dotenv -e ../../.env -- prisma db seed",
     "db:reset": "dotenv -e ../../.env -- prisma migrate reset --force",
     "db:studio": "dotenv -e ../../.env -- prisma studio",
+    "neon:seed": "dotenv -e ../../.env -- sh -c 'DATABASE_URL=\"$DATABASE_URL_UNPOOLED\" TZ=Asia/Ho_Chi_Minh sh -c \"prisma migrate deploy && prisma db seed\"'",
     "postinstall": "prisma generate"
   },
   "dependencies": {
