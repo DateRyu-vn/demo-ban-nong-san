@@ -79,56 +79,60 @@ Phiếu giao nhập cân cả xe và xe rỗng, net = hiệu hai số, CSDL có 
 **6. Giá đổi theo mùa vụ, đơn cũ có bị đổi giá không?**
 Không. Bảng giá có ngày hiệu lực theo nhóm khách; khi lập báo giá hoặc đơn, giá được **chép vào dòng** (`price_per_ton` của dòng đơn, [line-pricing.service.ts:27](../apps/api/src/sales/line-pricing.service.ts#L27)). Báo cáo và công nợ đọc giá trên dòng, không đọc bảng giá.
 
+**7. Sao khoá chính là số tự tăng mà không dùng UUID?**
+Mọi bảng dùng `id` số nguyên tự tăng (`BigInt` cho hai bảng nhật ký ghi nhiều), mã cho người đọc là cột `code` riêng có `@unique` (`KH0001`, `DH-2611-0042`), sản phẩm có thêm `slug` cho URL ([schema.prisma](../apps/api/prisma/schema.prisma)). Lý do: một CSDL duy nhất, không có nhiều nơi tự sinh ID hay gộp dữ liệu; khoá 4–8 byte thay vì 16, chèn tuần tự nên index gọn, không phân mảnh như UUID v4.
+Lộ ID có sao không? ID số chỉ có ở trang quản trị, mọi API ở đó cần đăng nhập và đúng vai trò. Phía công khai không dùng ID: tra cứu đơn cần cả mã đơn lẫn số điện thoại, có giới hạn số lần thử ([public.controller.ts:34](../apps/api/src/public/public.controller.ts#L34)). `randomUUID()` chỉ làm mã tạm khi tạo bản ghi: ghi `TMP-<uuid>`, lấy id do sequence cấp rồi đặt mã theo id trong cùng transaction, nên hai người tạo cùng lúc không trùng mã ([customers.service.ts:71](../apps/api/src/customers/customers.service.ts#L71)). Nếu sau này cần link công khai không đoán được: thêm cột `public_id` UUID v7 (sắp theo thời gian), khoá chính vẫn là số.
+
 ### Tiền, công nợ
 
-**7. Vì sao không dùng số thực (float) cho tiền?**
+**8. Vì sao không dùng số thực (float) cho tiền?**
 `0.1 + 0.2 ≠ 0.3` với float. Tiền lưu `DECIMAL(15,0)` (đồng, không có số lẻ), tính bằng `Prisma.Decimal`, làm tròn nửa lên ở đúng một chỗ: [money.ts](../apps/api/src/common/money.ts). Khối lượng lưu số nguyên kg. API trả tiền dạng chuỗi để JavaScript không làm mất chính xác.
 
-**8. Công nợ lưu ở đâu?**
+**9. Công nợ lưu ở đâu?**
 Không lưu sẵn. Công nợ = tổng `total_amount - paid_amount` của các đơn đã hoàn tất, tính bằng một câu SQL ([debt.service.ts:28](../apps/api/src/customers/debt.service.ts#L28)). Ưu: không bao giờ lệch giữa "số dư" và chứng từ. Nhược: tốn một câu truy vấn; khi dữ liệu rất lớn có thể thêm bảng tổng hợp cập nhật trong cùng transaction.
 
-**9. Hai đơn của cùng một khách xác nhận cùng lúc, có lọt hạn mức không?**
+**10. Hai đơn của cùng một khách xác nhận cùng lúc, có lọt hạn mức không?**
 Không. Trước khi tính công nợ, khoá dòng khách hàng bằng `FOR UPDATE` ([orders.service.ts:124](../apps/api/src/sales/orders.service.ts#L124)), nên hai đơn phải xếp hàng. Hạn mức tính cả đơn đã xác nhận nhưng chưa giao. Có bài kiểm thử: hai đơn mỗi đơn 60% hạn mức → chỉ một đơn được nhận ([sales.int-spec.ts:181](../apps/api/test/sales.int-spec.ts#L181)).
 
-**10. Hai kế toán cùng nhập một khoản thu cho cùng đơn?**
+**11. Hai kế toán cùng nhập một khoản thu cho cùng đơn?**
 Cộng tiền bằng một câu `UPDATE … WHERE paid_amount + x <= total_amount` ([fulfillment.service.ts:177](../apps/api/src/sales/fulfillment.service.ts#L177)), phiếu thu ghi trong cùng transaction. Khoản thứ hai làm vượt số nợ thì bị từ chối, không bao giờ trả dư.
 
-**11. Ai được vượt hạn mức, có lưu vết không?**
+**12. Ai được vượt hạn mức, có lưu vết không?**
 Chỉ Chủ, bằng cách tick xác nhận vượt. Đơn lưu người duyệt và thời điểm; bảng `audit_logs` ghi `CREDIT_OVERRIDE` kèm hạn mức và số nợ lúc đó. Các thao tác quan trọng khác (xác nhận, huỷ, hoàn tất, thu tiền, kiểm kê) cũng ghi nhật ký.
 
 ### Báo cáo
 
-**12. Doanh thu tính theo ngày nào, múi giờ nào?**
+**13. Doanh thu tính theo ngày nào, múi giờ nào?**
 Theo ngày **hoàn tất** đơn (lúc đó mới chốt cân và tiền), theo giờ Việt Nam: đơn xong lúc 00:30 ngày 1/12 thuộc tháng 12, có bài kiểm thử riêng. CSDL lưu UTC, chuyển múi giờ ngay trong SQL ([reports.service.ts:33](../apps/api/src/reports/reports.service.ts#L33)).
 
-**13. SQL viết tay, có bị SQL injection không?**
+**14. SQL viết tay, có bị SQL injection không?**
 Tham số đi qua `Prisma.sql` (có tham số hoá). Kiểu nhóm (ngày / tháng / khách / sản phẩm) là các đoạn SQL **cố định trong code**, người dùng chỉ chọn khoá; không ghép chuỗi người dùng gửi lên.
 
 ### Bảo mật
 
-**14. Đăng nhập, lưu token thế nào?**
+**15. Đăng nhập, lưu token thế nào?**
 JWT nằm trong **cookie httpOnly** (JavaScript trên trình duyệt không đọc được), `sameSite=lax`, `secure` khi chạy thật. Trình duyệt chỉ nói chuyện với Next; Next gọi API từ phía server. Mỗi request, API đọc lại vai trò và trạng thái từ CSDL, nên khoá tài khoản có hiệu lực ngay.
 
-**15. Phân quyền làm thế nào?**
+**16. Phân quyền làm thế nào?**
 Guard toàn cục: mặc định mọi API phải đăng nhập, route công khai phải ghi rõ `@Public()`. Vai trò khai bằng `@Roles(...)`, Chủ luôn được. Giao diện ẩn nút theo vai trò chỉ cho gọn; quyền thật luôn do API kiểm tra.
 
-**16. Chống dò mật khẩu, spam form?**
+**17. Chống dò mật khẩu, spam form?**
 Giới hạn theo IP: đăng nhập 5 lần/phút, yêu cầu báo giá 5 lần/10 phút, tra cứu đơn 10 lần/phút. Form công khai có ô bẫy bot. Tra cứu đơn cần cả mã đơn lẫn số điện thoại, sai gì cũng báo cùng một câu.
 Chuyện đáng kể: trên Render, lúc đầu giới hạn chặn lung tung vì API lấy nhầm IP của proxy. Thêm `/api/health/ip` để xem chuỗi `X-Forwarded-For` thật (Cloudflare → máy cân bằng tải → API), từ đó đặt `TRUST_PROXY=3`, và kiểm tra IP giả gửi kèm bị bỏ qua ([client-ip-throttler.guard.ts](../apps/api/src/common/client-ip-throttler.guard.ts)).
 
 ### Kiểm thử, triển khai
 
-**17. Sao kiểm thử trên PostgreSQL thật mà không mock?**
+**18. Sao kiểm thử trên PostgreSQL thật mà không mock?**
 Những lỗi đáng sợ nhất (tranh hàng, khoá, CHECK, múi giờ) chỉ lộ ra trên CSDL thật. Kiểm thử tích hợp chạy trên CSDL riêng `nongsan_phusa_test`, xoá sạch trước mỗi file. Phần không cần CSDL (ngày giờ, phân quyền, đăng nhập, tra giá) có kiểm thử đơn vị riêng.
 
-**18. Triển khai ra sao, tốn bao nhiêu?**
+**19. Triển khai ra sao, tốn bao nhiêu?**
 0 đồng: web Next.js trên Vercel, API NestJS trên Render (build từ Dockerfile), PostgreSQL trên Neon, cả ba ở Singapore. GitHub Actions đưa dữ liệu demo về ban đầu mỗi đêm và gọi API định kỳ cho khỏi ngủ. Có sẵn bản thứ hai cho VPS: Docker Compose + Caddy (HTTPS tự động), chỉ Caddy mở cổng ra ngoài.
 
-**19. Hạn chế hiện tại (nói thẳng nếu bị hỏi)?**
+**20. Hạn chế hiện tại (nói thẳng nếu bị hỏi)?**
 - API gói miễn phí ngủ khi vắng, lần đầu chờ 30–60 giây.
 - Giới hạn số lần thử lưu trong bộ nhớ: đúng khi chạy một máy; nhiều máy cần Redis.
 - Chưa có CI chạy kiểm thử tự động mỗi lần đẩy code, chưa có kiểm thử giao diện (end-to-end).
 - Một kho, chưa có VAT và hoá đơn điện tử, thanh toán ghi theo từng đơn.
 
-**20. Nếu làm thật cho công ty, bước tiếp theo là gì?**
+**21. Nếu làm thật cho công ty, bước tiếp theo là gì?**
 Hỏi nghiệp vụ trước khi viết thêm: thanh toán theo đơn hay theo khách (gạch nợ nhiều đơn), VAT và hoá đơn điện tử, nhiều kho, đặt cọc, có chặn đơn khi khách đang nợ quá hạn không. Kỹ thuật: CI, sao lưu CSDL định kỳ, giám sát lỗi, thông báo Zalo khi có yêu cầu báo giá mới.
