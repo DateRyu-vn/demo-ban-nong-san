@@ -1,0 +1,18 @@
+# Gói miễn phí của Render cho API "ngủ" sau khoảng 15 phút không có ai gọi; lần gọi sau phải chờ khởi động lại.
+# Việc này gọi /api/health/live (không chạm CSDL nên không đánh thức Neon) 10 phút một lần, từ 7 giờ đến 23 giờ giờ VN.
+# Bật bằng cách khai báo biến: Settings → Secrets and variables → Actions → Variables → API_URL = https://<tên>.onrender.com
+# (GitHub có thể chạy trễ vài phút so với lịch; đây là cách giảm chờ, không bảo đảm tuyệt đối.)
+name: Giữ API thức
+
+on:
+  schedule:
+    - cron: '*/10 0-15 * * *' # 00:00–15:59 UTC = 07:00–22:59 giờ Việt Nam
+  workflow_dispatch:
+
+jobs:
+  ping:
+    if: vars.API_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: curl -fsS --max-time 120 "${{ vars.API_URL }}/api/health/live"

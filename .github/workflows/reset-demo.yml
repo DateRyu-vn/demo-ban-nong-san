@@ -1,0 +1,32 @@
+# Đưa dữ liệu demo trên CSDL Neon về như ban đầu (chạy lại seed) lúc 3 giờ sáng giờ VN mỗi ngày.
+# Cần vì tài khoản demo công khai: ai cũng đăng nhập được và có thể sửa, xoá dữ liệu.
+# Cài đặt: GitHub → Settings → Secrets and variables → Actions → New repository secret
+#   DATABASE_URL = chuỗi kết nối Neon (bản direct). Chạy tay lần đầu: tab Actions → "Đưa dữ liệu demo về ban đầu" → Run workflow.
+name: Đưa dữ liệu demo về ban đầu
+
+on:
+  schedule:
+    - cron: '0 20 * * *' # 20:00 UTC = 03:00 giờ Việt Nam
+  workflow_dispatch: # cho phép bấm chạy tay
+
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      TZ: Asia/Ho_Chi_Minh # seed tính "hôm nay" theo giờ máy
+    steps:
+      - name: Kiểm tra đã khai báo DATABASE_URL
+        run: test -n "$DATABASE_URL" || { echo "Chưa có secret DATABASE_URL"; exit 1; }
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci -w apps/api
+      - name: Chạy migration (nếu có) rồi seed
+        working-directory: apps/api
+        run: |
+          npx prisma migrate deploy
+          npx prisma db seed

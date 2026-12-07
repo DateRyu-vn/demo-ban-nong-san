@@ -29,12 +29,14 @@ function errorMessage(body: Record<string, unknown> | undefined, status: number)
 }
 
 /**
- * IP thật của người dùng, gửi cho API trong header X-Client-IP để API giới hạn số lần thử theo IP.
- * (API chỉ thấy IP của server Next.) Khi triển khai, Caddy đặt X-Forwarded-For bằng IP thật, giá trị đầu tiên là của người dùng.
+ * IP thật của người dùng, gửi cho API trong header X-Client-IP để API giới hạn số lần thử theo IP
+ * (API chỉ thấy IP của server Next). Caddy hoặc Vercel đặt X-Forwarded-For bằng IP thật, giá trị đầu tiên là của người dùng.
+ * Khi API mở ra Internet (Render), gửi kèm khoá INTERNAL_API_KEY để API biết header này đến từ server của mình.
  */
 export async function clientIpHeader(): Promise<Record<string, string>> {
   const ip = (await headers()).get('x-forwarded-for')?.split(',')[0]?.trim();
-  return ip ? { 'X-Client-IP': ip } : {};
+  const key = process.env.INTERNAL_API_KEY;
+  return { ...(ip && { 'X-Client-IP': ip }), ...(key && { 'X-Internal-Key': key }) };
 }
 
 export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {

@@ -24,11 +24,11 @@ beforeAll(async () => {
 });
 afterAll(() => app.close());
 
-const login = (ip: string) =>
-  request(app.getHttpServer())
-    .post('/api/auth/login')
-    .set('X-Client-IP', ip)
-    .send({ email: 'khong-co@phusa.test', password: 'sai-mat-khau' });
+const login = (ip: string, internalKey?: string) => {
+  const req = request(app.getHttpServer()).post('/api/auth/login').set('X-Client-IP', ip);
+  if (internalKey) req.set('X-Internal-Key', internalKey);
+  return req.send({ email: 'khong-co@phusa.test', password: 'sai-mat-khau' });
+};
 
 describe('Giới hạn đăng nhập theo IP', () => {
   it('5 lần sai trong một phút vẫn trả 401; lần thứ 6 bị chặn 429 với thông báo tiếng Việt', async () => {
@@ -46,5 +46,20 @@ describe('Giới hạn đăng nhập theo IP', () => {
     for (let i = 0; i < 15; i++) {
       expect((await request(app.getHttpServer()).get('/api/public/products').set('X-Client-IP', '203.0.113.7')).status).toBe(200);
     }
+  });
+});
+
+describe('API mở ra Internet (có INTERNAL_API_KEY)', () => {
+  beforeAll(() => (process.env.INTERNAL_API_KEY = 'khoa-noi-bo-thu'));
+  afterAll(() => delete process.env.INTERNAL_API_KEY);
+
+  it('người ngoài tự gửi X-Client-IP giả (sai khoá) không né được giới hạn: vẫn tính theo IP thật', async () => {
+    // Mỗi lần đổi một IP giả khác nhau, nhưng cùng một máy gọi → lần thứ 6 vẫn bị chặn
+    for (let i = 1; i <= 5; i++) expect((await login(`10.0.0.${i}`, 'khoa-sai')).status).toBe(401);
+    expect((await login('10.0.0.6')).status).toBe(429);
+  });
+
+  it('server web gửi đúng khoá thì IP người dùng được tính riêng', async () => {
+    expect((await login('192.0.2.50', 'khoa-noi-bo-thu')).status).toBe(401);
   });
 });

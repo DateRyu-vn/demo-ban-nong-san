@@ -18,4 +18,12 @@ export class HealthController {
     }
     return { status: 'ok', db, time: new Date().toISOString() };
   }
+
+  // GET /api/health/live: chỉ báo API đang chạy, KHÔNG chạm CSDL.
+  // Dùng cho việc gọi định kỳ giữ API (Render) khỏi ngủ mà không đánh thức CSDL (Neon) theo.
+  @Public()
+  @Get('live')
+  live() {
+    return { status: 'ok' };
+  }
 }

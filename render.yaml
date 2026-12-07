@@ -1,0 +1,25 @@
+# Render Blueprint: tạo dịch vụ API (gói miễn phí) từ apps/api/Dockerfile.
+# Trên Render: New → Blueprint → chọn kho GitHub này. Các biến "sync: false" Render sẽ hỏi khi tạo.
+services:
+  - type: web
+    name: phusa-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health/live
+    autoDeploy: true # đẩy code lên nhánh main là tự build, triển khai lại
+    envVars:
+      - key: DATABASE_URL # chuỗi kết nối Neon (bản "direct", không phải "pooled"), có ?sslmode=require
+        sync: false
+      - key: INTERNAL_API_KEY # phải GIỐNG HỆT biến cùng tên bên Vercel
+        sync: false
+      - key: WEB_ORIGIN # địa chỉ web trên Vercel, vd https://phusa-demo.vercel.app
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true # Render tự sinh chuỗi ngẫu nhiên
+      - key: JWT_EXPIRES_IN
+        value: 8h
+      - key: TRUST_PROXY # API đứng sau 1 tầng proxy của Render
+        value: "1"

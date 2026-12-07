@@ -111,7 +111,7 @@ Cách web gọi API:
 - **Mặc định mọi route đều phải đăng nhập** (guard toàn cục); route công khai gắn `@Public()`.
 - Giới hạn vai trò bằng `@Roles('ACCOUNTANT', ...)`. **Chủ luôn được phép.**
 - Token chỉ chứa id người dùng; mỗi request guard đọc lại vai trò và trạng thái từ CSDL, nên khoá tài khoản hoặc đổi vai trò có hiệu lực ngay.
-- **Giới hạn số lần thử theo IP** (`@nestjs/throttler`): đăng nhập 5 lần/phút, gửi yêu cầu báo giá 5 lần/10 phút, tra cứu đơn 10 lần/phút; quá mức trả 429. Vì trình duyệt chỉ nói chuyện với Next, Next gửi IP thật của người dùng qua header `X-Client-IP` ([client-ip-throttler.guard.ts](apps/api/src/common/client-ip-throttler.guard.ts)). Header này chỉ đáng tin khi API không mở ra Internet, đúng như cách triển khai bên dưới.
+- **Giới hạn số lần thử theo IP** (`@nestjs/throttler`): đăng nhập 5 lần/phút, gửi yêu cầu báo giá 5 lần/10 phút, tra cứu đơn 10 lần/phút; quá mức trả 429. Vì trình duyệt chỉ nói chuyện với Next, Next gửi IP thật của người dùng qua header `X-Client-IP` ([client-ip-throttler.guard.ts](apps/api/src/common/client-ip-throttler.guard.ts)). API chỉ tin header này khi nằm trong mạng nội bộ (Docker Compose), hoặc khi yêu cầu kèm đúng khoá `INTERNAL_API_KEY` trong `X-Internal-Key` (API mở ra Internet, như trên Render); người ngoài tự gửi IP giả thì bị bỏ qua.
 
 Thử nhanh:
 
@@ -179,7 +179,38 @@ API công khai (không cần đăng nhập, chỉ trả trường được phép
 | `POST /api/public/quote-requests` | Gửi yêu cầu báo giá `{ contactName, phone, quantityTons, productId?, ... }` |
 | `POST /api/public/orders/lookup` | Tra cứu đơn `{ code, phone }` |
 
-## Triển khai (Docker Compose + Caddy)
+## Triển khai miễn phí: Vercel + Neon + Render
+
+```
+Trình duyệt ──HTTPS──▶ Vercel (web Next.js) ──HTTPS + khoá nội bộ──▶ Render (API NestJS) ──SSL──▶ Neon (PostgreSQL)
+```
+
+Chọn cả ba ở **Singapore** cho gần Việt Nam. Không cần thẻ thanh toán. Đổi lại: gói miễn phí của Render cho API ngủ khi không có ai gọi khoảng 15 phút, lần mở đầu tiên chờ khoảng 30–60 giây (xem việc "Giữ API thức" bên dưới). Hạn mức gói miễn phí các hãng hay đổi, nên xem lại trang giá của họ.
+
+| File | Vai trò |
+|---|---|
+| [`render.yaml`](render.yaml) | Blueprint của Render: dịch vụ API build từ `apps/api/Dockerfile`, tự sinh `JWT_SECRET`, kiểm tra sống ở `/api/health/live` |
+| [`apps/web/vercel.json`](apps/web/vercel.json) | Next.js, chạy ở vùng Singapore (`sin1`) |
+| [`.github/workflows/reset-demo.yml`](.github/workflows/reset-demo.yml) | 3 giờ sáng mỗi ngày chạy migration + seed trên Neon (đưa dữ liệu demo về ban đầu); bấm chạy tay được |
+| [`.github/workflows/keep-api-awake.yml`](.github/workflows/keep-api-awake.yml) | 7–23 giờ, 10 phút gọi `/api/health/live` một lần cho API khỏi ngủ (không chạm CSDL nên Neon vẫn được nghỉ) |
+
+Các bước (đăng nhập cả ba bằng tài khoản GitHub cho nhanh):
+
+1. **Neon** (neon.tech): tạo project, vùng *AWS Asia Pacific (Singapore)*, Postgres 16. Ở **Connect**, tắt *Connection pooling* rồi chép chuỗi kết nối (dạng `postgresql://...neon.tech/neondb?sslmode=require`). Đây là `DATABASE_URL` (nếu cuối chuỗi có `&channel_binding=require` mà Prisma báo lỗi kết nối thì bỏ phần đó đi).
+2. Tạo một khoá nội bộ dùng chung cho Render và Vercel: `openssl rand -hex 32`.
+3. **Render** (render.com): *New → Blueprint* → chọn kho này. Điền `DATABASE_URL`, `INTERNAL_API_KEY` (khoá ở bước 2), `WEB_ORIGIN` (tạm để `https://example.com`, sửa sau bước 4). Đợi build xong, API tự chạy migration khi khởi động. Chép địa chỉ dạng `https://phusa-api-xxxx.onrender.com`, mở thử `/api/health` thấy `"db":"ok"` là được.
+4. **Vercel** (vercel.com): *Add New → Project* → chọn kho này, **Root Directory = `apps/web`**. Thêm biến môi trường:
+   - `API_URL` = `https://phusa-api-xxxx.onrender.com/api`
+   - `INTERNAL_API_KEY` = khoá ở bước 2
+   - `SITE_URL` = địa chỉ Vercel cấp, vd `https://phusa-demo.vercel.app` (sửa xong bấm *Redeploy* để trang dựng sẵn nhận địa chỉ mới)
+   Rồi quay lại Render sửa `WEB_ORIGIN` thành địa chỉ này.
+5. **GitHub** → *Settings → Secrets and variables → Actions*:
+   - Secret `DATABASE_URL` = chuỗi Neon ở bước 1. Vào tab *Actions* → "Đưa dữ liệu demo về ban đầu" → *Run workflow* để nạp dữ liệu giả lần đầu.
+   - Variable `API_URL` = `https://phusa-api-xxxx.onrender.com` để bật việc giữ API thức (không đặt thì việc này tự bỏ qua).
+
+Sau đó mỗi lần đẩy code lên nhánh `main`, Render và Vercel tự build, triển khai lại. Lưu ý: GitHub tự tắt các việc chạy theo lịch nếu kho không có commit nào trong 60 ngày; khi đó vào tab *Actions* bật lại.
+
+## Triển khai trên VPS (Docker Compose + Caddy)
 
 Một máy chủ Linux có Docker là đủ, ví dụ máy miễn phí Oracle Cloud "Always Free" (ARM). Sơ đồ:
 
@@ -251,9 +282,11 @@ Chạy thử cả cụm trên máy mình (không HTTPS): tạo một file env v�
 │       ├── components/          form dùng chung, bảng dòng hàng, menu
 │       └── lib/                 gọi API, định dạng tiền / ngày, phiên đăng nhập
 ├── docs/csdl.md             sơ đồ và giải thích CSDL
-├── deploy/                  Caddyfile, script đưa dữ liệu demo về ban đầu, sao lưu
+├── .github/workflows/       đưa dữ liệu demo về ban đầu mỗi đêm, giữ API thức (bản Render)
+├── deploy/                  Caddyfile, script đưa dữ liệu demo về ban đầu, sao lưu (bản VPS)
 ├── docker-compose.yml       PostgreSQL 16 (cổng 5544) khi phát triển
-├── docker-compose.prod.yml  bản chạy thật: db + api + web + caddy
+├── docker-compose.prod.yml  bản chạy thật trên VPS: db + api + web + caddy
+├── render.yaml              bản miễn phí: API trên Render (web trên Vercel: apps/web/vercel.json)
 ├── .env.example
 └── .env.production.example
 ```
