@@ -42,8 +42,19 @@ export function ProductFields({ p }: { p?: Product }) {
         <input id="kgPerUnit" name="kgPerUnit" type="number" min={1} defaultValue={p?.kgPerUnit ?? 1000} required />
       </div>
       <div className="field">
-        <label htmlFor="listPricePerTon">Giá niêm yết (đ/tấn)</label>
+        <label htmlFor="listPricePerTon">Giá niêm yết (đ/tấn, chưa VAT)</label>
         <input id="listPricePerTon" name="listPricePerTon" type="number" min={0} defaultValue={p?.listPricePerTon} required />
+      </div>
+      <div className="field">
+        <label htmlFor="vatRate">Thuế suất GTGT</label>
+        {/* Đổi thuế suất chỉ áp dụng cho báo giá, đơn tạo SAU; đơn cũ giữ thuế suất đã chép vào dòng */}
+        <select id="vatRate" name="vatRate" defaultValue={p?.vatRate ?? 5}>
+          {[0, 5, 8, 10].map((r) => (
+            <option key={r} value={r}>
+              {r}%
+            </option>
+          ))}
+        </select>
       </div>
       <div className="field">
         <label htmlFor="minStockKg">Tồn tối thiểu (kg)</label>

@@ -189,6 +189,7 @@ export class CreateDeliveryDto {
 
 // ─────────── Thanh toán ───────────
 
+/** Thu tiền cho MỘT đơn (lối tắt ở trang đơn hàng): tạo phiếu thu có một dòng phân bổ */
 export class CreatePaymentDto {
   @IsInt()
   @Min(1)
@@ -212,4 +213,50 @@ export class CreatePaymentDto {
   @IsString()
   @MaxLength(500)
   note?: string;
+}
+
+export class AllocationInputDto {
+  @IsInt()
+  orderId: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(100_000_000_000)
+  amount: number;
+}
+
+/**
+ * Phiếu thu theo khách. Không gửi allocations → tự gạch nợ đơn có hạn trả sớm nhất trước (FIFO).
+ * Có allocations (kế toán chọn tay) → tổng phân bổ phải bằng đúng số tiền thu.
+ */
+export class CreateCustomerPaymentDto extends CreatePaymentDto {
+  @IsInt()
+  customerId: number;
+
+  @IsOptional()
+  @ValidateNested({ each: true })
+  @Type(() => AllocationInputDto)
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  allocations?: AllocationInputDto[];
+}
+
+export class PaymentQuery extends PageQuery {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  customerId?: number;
+}
+
+export class SuggestAllocationQuery {
+  @Type(() => Number)
+  @IsInt()
+  customerId: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(100_000_000_000)
+  amount?: number;
 }

@@ -14,6 +14,7 @@ import { PrismaService } from '../src/prisma/prisma.service';
 import { FulfillmentService } from '../src/sales/fulfillment.service';
 import { LinePricingService } from '../src/sales/line-pricing.service';
 import { OrdersService } from '../src/sales/orders.service';
+import { PaymentsService } from '../src/sales/payments.service';
 import { StockReservationService } from '../src/sales/stock-reservation.service';
 import { SettingsService } from '../src/settings/settings.service';
 
@@ -23,6 +24,7 @@ const debt = new DebtService(prisma);
 const reservation = new StockReservationService();
 const orders = new OrdersService(prisma, new LinePricingService(prisma, new PricingService(prisma)), reservation, debt, settings);
 const fulfillment = new FulfillmentService(prisma, reservation);
+const payments = new PaymentsService(prisma);
 const inventory = new InventoryService(prisma, settings);
 
 const OWNER: AuthUser = { id: 1, email: 'chu@test', fullName: 'Chủ', role: 'OWNER' };
@@ -36,7 +38,7 @@ const PRICE = 6_000_000; // đ/tấn
 
 async function resetDb() {
   await prisma.$executeRawUnsafe(`
-    TRUNCATE app_settings, stock_adjustments, audit_logs, payments, delivery_lines, deliveries,
+    TRUNCATE app_settings, stock_adjustments, audit_logs, payment_allocations, payments, delivery_lines, deliveries,
              order_allocations, order_items, orders, quote_items, quotes, quote_requests,
              stock_movements, lots, price_list_items, customers, products, users
     RESTART IDENTITY CASCADE`);
@@ -83,6 +85,17 @@ async function expectLedgerConsistent() {
                                                          WHEN 'ADJUST' THEN qty_kg ELSE 0 END), 0)
                            FROM stock_movements m WHERE m.lot_id = l.id)
        OR l.reserved_kg <> (SELECT COALESCE(SUM(reserved_kg), 0) FROM order_allocations a WHERE a.lot_id = l.id)`;
+  expect(broken).toEqual([]);
+}
+
+/** Bất biến của sổ thu tiền: đã trả của đơn = tổng phân bổ vào đơn; tiền phiếu thu = tổng phân bổ của phiếu */
+async function expectPaymentsConsistent() {
+  const broken = await prisma.$queryRaw<{ kind: string; id: number }[]>`
+    SELECT 'order' AS kind, o.id FROM orders o
+    WHERE o.paid_amount <> (SELECT COALESCE(SUM(amount), 0) FROM payment_allocations a WHERE a.order_id = o.id)
+    UNION ALL
+    SELECT 'payment', p.id FROM payments p
+    WHERE p.amount <> (SELECT COALESCE(SUM(amount), 0) FROM payment_allocations a WHERE a.payment_id = p.id)`;
   expect(broken).toEqual([]);
 }
 
@@ -217,6 +230,18 @@ describe('Giao hàng theo cân → hoàn tất → thanh toán', () => {
     return { order, item, older, newer, customer };
   }
 
+  /** Đơn đã giao đủ và hoàn tất (giá 6.000.000 đ/tấn, không thuế) */
+  async function completedOrder(kg: number) {
+    const r = await confirmedOrder(kg);
+    await fulfillment.createDelivery(
+      r.order.id,
+      { vehiclePlate: '65C-123.45', grossKg: 13_000 + kg, tareKg: 13_000, lines: [{ orderItemId: r.item.id, qtyKg: kg }] },
+      WAREHOUSE.id,
+    );
+    await fulfillment.complete(r.order.id, WAREHOUSE.id);
+    return r;
+  }
+
   it('cân dư 10 kg: xuất từ lô đã giữ, phần dư lấy thêm ở cùng lô; hoàn tất tính tiền theo cân', async () => {
     const { order, item, older, newer } = await confirmedOrder(3_000);
 
@@ -262,42 +287,150 @@ describe('Giao hàng theo cân → hoàn tất → thanh toán', () => {
     ).rejects.toThrow('phải bằng khối lượng hàng trên cân');
   });
 
-  it('thanh toán: một phần → công nợ giảm; trả vượt bị chặn; hai khoản cùng lúc không làm trả dư', async () => {
-    const { order, item, customer } = await confirmedOrder(3_000);
+  it('VAT: dòng đơn chép thuế suất lúc tạo; đổi thuế suất sản phẩm không ảnh hưởng đơn cũ; hoàn tất tính lại thuế theo cân', async () => {
+    await prisma.product.update({ where: { id: 1 }, data: { vatRate: 5 } });
+    const { order, item } = await confirmedOrder(3_000);
+    // Đặt 3.000 kg: tiền hàng 18.000.000 đ, thuế 5% = 900.000 đ
+    expect(item).toMatchObject({ vatRate: 5 });
+    expect(item.vatAmount.toString()).toBe('900000');
+    const created = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect([created.subtotalAmount, created.vatAmount, created.totalAmount].map(String)).toEqual(['18000000', '900000', '18900000']);
+
+    // Sản phẩm đổi sang 10% sau khi đã tạo đơn → đơn vẫn giữ 5%
+    await prisma.product.update({ where: { id: 1 }, data: { vatRate: 10 } });
     await fulfillment.createDelivery(
       order.id,
-      { vehiclePlate: '65C-123.45', grossKg: 16_000, tareKg: 13_000, lines: [{ orderItemId: item.id, qtyKg: 3_000 }] },
+      { vehiclePlate: '65C-123.45', grossKg: 15_990, tareKg: 13_000, lines: [{ orderItemId: item.id, qtyKg: 2_990 }] },
       WAREHOUSE.id,
     );
-    await fulfillment.complete(order.id, WAREHOUSE.id); // 18.000.000 đ
+    const done = await fulfillment.complete(order.id, WAREHOUSE.id);
+    // 2.990 kg × 6.000.000 = 17.940.000 đ; thuế 5% = 897.000 đ
+    expect([done.subtotalAmount, done.vatAmount, done.totalAmount].map(String)).toEqual(['17940000', '897000', '18837000']);
+  });
+
+  it('thu tiền theo đơn: một phần → công nợ giảm; trả vượt bị chặn; hai khoản cùng lúc không làm trả dư', async () => {
+    const { order, customer } = await completedOrder(3_000); // 18.000.000 đ
+    const pay = (amount: number) =>
+      payments.create({ customerId: customer.id, amount, method: 'CASH', allocations: [{ orderId: order.id, amount }] }, ACCOUNTANT.id);
 
     expect((await debt.summary(customer.id))!.currentDebt).toBe('18000000');
-    await fulfillment.addPayment(order.id, { amount: 8_000_000, method: 'BANK_TRANSFER' }, ACCOUNTANT.id);
+    await pay(8_000_000);
     expect((await debt.summary(customer.id))!.currentDebt).toBe('10000000');
-
-    await expect(
-      fulfillment.addPayment(order.id, { amount: 10_000_001, method: 'CASH' }, ACCOUNTANT.id),
-    ).rejects.toThrow('vượt số còn nợ');
+    await expect(pay(10_000_001)).rejects.toThrow('vượt số còn nợ');
 
     // Hai kế toán cùng nhập khoản 10 triệu (số còn nợ) cùng lúc → chỉ một khoản được ghi
-    const results = await Promise.allSettled([
-      fulfillment.addPayment(order.id, { amount: 10_000_000, method: 'CASH' }, ACCOUNTANT.id),
-      fulfillment.addPayment(order.id, { amount: 10_000_000, method: 'BANK_TRANSFER' }, ACCOUNTANT.id),
-    ]);
+    const results = await Promise.allSettled([pay(10_000_000), pay(10_000_000)]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
 
     const final = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
-    const paidSum = await prisma.payment.aggregate({ where: { orderId: order.id }, _sum: { amount: true } });
     expect(final.paidAmount.toString()).toBe('18000000');
-    expect(paidSum._sum.amount!.toString()).toBe('18000000'); // phiếu thu khớp số đã trả
+    await expectPaymentsConsistent();
     expect((await debt.summary(customer.id))!.currentDebt).toBe('0');
   });
 
   it('không thu tiền đơn chưa hoàn tất', async () => {
-    const { order } = await confirmedOrder(1_000);
-    await expect(fulfillment.addPayment(order.id, { amount: 1, method: 'CASH' }, ACCOUNTANT.id)).rejects.toThrow(
-      'Chỉ thu tiền cho đơn đã hoàn tất',
+    const { order, customer } = await confirmedOrder(1_000);
+    await expect(
+      payments.create({ customerId: customer.id, amount: 1, method: 'CASH', allocations: [{ orderId: order.id, amount: 1 }] }, ACCOUNTANT.id),
+    ).rejects.toThrow('không phải đơn hoàn tất còn nợ');
+  });
+});
+
+// ─────────── Phiếu thu gạch nợ nhiều đơn ───────────
+
+describe('Phiếu thu theo khách, gạch nợ nhiều đơn', () => {
+  /** Đơn hoàn tất với hạn trả cho trước (đặt thẳng để kiểm thử thứ tự FIFO) */
+  async function debtOrder(customerId: number, amount: number, dueDate: string) {
+    const n = (await prisma.order.count()) + 1;
+    return prisma.order.create({
+      data: {
+        code: `DH-N-${n}`,
+        customerId,
+        status: 'COMPLETED',
+        subtotalAmount: amount,
+        totalAmount: amount,
+        completedAt: new Date(),
+        dueDate: new Date(`${dueDate}T00:00:00Z`),
+        createdById: SALES.id,
+      },
+    });
+  }
+  const paidOf = async (id: number) => (await prisma.order.findUniqueOrThrow({ where: { id } })).paidAmount.toString();
+
+  it('tự gạch FIFO: đơn hạn trả sớm nhất trước, một phiếu trả cho nhiều đơn', async () => {
+    const c = await makeCustomer();
+    // Tạo đơn hạn muộn trước để chắc chắn sắp theo hạn trả chứ không theo id
+    const late = await debtOrder(c.id, 5_000_000, '2026-12-20');
+    const early = await debtOrder(c.id, 3_000_000, '2026-11-15');
+    const mid = await debtOrder(c.id, 4_000_000, '2026-12-01');
+
+    const p = await payments.create({ customerId: c.id, amount: 9_000_000, method: 'BANK_TRANSFER' }, ACCOUNTANT.id);
+    // 3tr (hạn 15/11) + 4tr (hạn 1/12) + 2tr vào đơn hạn 20/12
+    expect(p.allocations.map((a) => [a.order.code, a.amount.toString()])).toEqual([
+      [late.code, '2000000'],
+      [early.code, '3000000'],
+      [mid.code, '4000000'],
+    ]);
+    expect([await paidOf(early.id), await paidOf(mid.id), await paidOf(late.id)]).toEqual(['3000000', '4000000', '2000000']);
+    expect((await debt.summary(c.id))!.currentDebt).toBe('3000000');
+
+    // Đề xuất cho lần thu tiếp theo chỉ còn đơn hạn 20/12
+    const s = await payments.suggest(c.id, 1_000_000);
+    expect(s.orders.map((o) => [o.code, o.outstanding, o.suggested])).toEqual([[late.code, '3000000', '1000000']]);
+    await expectPaymentsConsistent();
+  });
+
+  it('chọn tay: gạch đúng đơn kế toán chọn; tổng phải bằng số thu; không gạch đơn của khách khác', async () => {
+    const c = await makeCustomer();
+    const other = await makeCustomer();
+    const a = await debtOrder(c.id, 3_000_000, '2026-11-15');
+    const b = await debtOrder(c.id, 4_000_000, '2026-12-01');
+    const x = await debtOrder(other.id, 1_000_000, '2026-11-01');
+
+    // Khách dặn trả cho đơn b trước (dù đơn a hạn sớm hơn)
+    await payments.create({ customerId: c.id, amount: 4_000_000, method: 'CASH', allocations: [{ orderId: b.id, amount: 4_000_000 }] }, ACCOUNTANT.id);
+    expect([await paidOf(a.id), await paidOf(b.id)]).toEqual(['0', '4000000']);
+
+    await expect(
+      payments.create({ customerId: c.id, amount: 2_000_000, method: 'CASH', allocations: [{ orderId: a.id, amount: 1_000_000 }] }, ACCOUNTANT.id),
+    ).rejects.toThrow('phải bằng số tiền thu');
+    await expect(
+      payments.create({ customerId: c.id, amount: 1_000_000, method: 'CASH', allocations: [{ orderId: x.id, amount: 1_000_000 }] }, ACCOUNTANT.id),
+    ).rejects.toThrow('không phải đơn hoàn tất còn nợ của khách này');
+    await expectPaymentsConsistent();
+  });
+
+  it('thu vượt tổng nợ bị chặn (chưa nhận tiền trả trước), không ghi gì', async () => {
+    const c = await makeCustomer();
+    await debtOrder(c.id, 3_000_000, '2026-11-15');
+    await expect(payments.create({ customerId: c.id, amount: 3_000_001, method: 'CASH' }, ACCOUNTANT.id)).rejects.toThrow(
+      'vượt tổng nợ',
     );
+    expect(await prisma.payment.count()).toBe(0);
+    expect(await prisma.paymentAllocation.count()).toBe(0);
+  });
+
+  it('hai phiếu thu FIFO cùng lúc cho cùng khách: không gạch trùng, tổng gạch không vượt nợ', async () => {
+    const c = await makeCustomer();
+    const o1 = await debtOrder(c.id, 3_000_000, '2026-11-15');
+    const o2 = await debtOrder(c.id, 4_000_000, '2026-12-01');
+
+    // Mỗi phiếu 5tr, tổng nợ 7tr → phiếu nào đến sau chỉ còn 2tr để gạch → bị từ chối (không nhận trả dư)
+    const two = await Promise.allSettled([
+      payments.create({ customerId: c.id, amount: 5_000_000, method: 'CASH' }, ACCOUNTANT.id),
+      payments.create({ customerId: c.id, amount: 5_000_000, method: 'BANK_TRANSFER' }, ACCOUNTANT.id),
+    ]);
+    expect(two.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect([await paidOf(o1.id), await paidOf(o2.id)]).toEqual(['3000000', '2000000']);
+
+    // 10 phiếu 700 nghìn cùng lúc tranh 2tr còn lại → đúng 2 phiếu được ghi, đơn không bị trả dư
+    const many = await Promise.allSettled(
+      Array.from({ length: 10 }, () => payments.create({ customerId: c.id, amount: 700_000, method: 'CASH' }, ACCOUNTANT.id)),
+    );
+    expect(many.filter((r) => r.status === 'fulfilled')).toHaveLength(2);
+    expect(await paidOf(o2.id)).toBe('3400000');
+    expect((await debt.summary(c.id))!.currentDebt).toBe('600000');
+    await expectPaymentsConsistent();
   });
 });
 

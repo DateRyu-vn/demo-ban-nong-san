@@ -13,6 +13,7 @@ export interface Product {
   starchPct: string | null;
   moisturePct: string | null;
   listPricePerTon: string;
+  vatRate: number; // thuế suất GTGT mặc định, %
   minStockKg: number;
   isActive: boolean;
 }
@@ -49,4 +50,30 @@ export interface Customer {
   note: string | null;
   isActive: boolean;
   debt: Debt;
+}
+
+/** Phiếu thu theo khách, kèm các dòng gạch nợ vào đơn */
+export interface Payment {
+  id: number;
+  code: string;
+  amount: string;
+  method: string;
+  reference: string | null;
+  paidAt: string;
+  note: string | null;
+  customer: { id: number; code: string; name: string };
+  createdBy?: { fullName: string };
+  allocations: {
+    id: number;
+    amount: string;
+    order: { id: number; code: string; dueDate?: string | null; totalAmount?: string; paidAmount?: string };
+  }[];
+}
+
+/** Đề xuất gạch nợ FIFO cho một khách (GET /payments/suggest) */
+export interface PaymentSuggestion {
+  customer: { id: number; code: string; name: string };
+  totalOutstanding: string;
+  unallocated: string;
+  orders: { orderId: number; code: string; dueDate: string | null; totalAmount: string; paidAmount: string; outstanding: string; suggested: string }[];
 }

@@ -112,7 +112,8 @@ model Product {
   starchPct   Decimal? @map("starch_pct") @db.Decimal(5, 2) // tinh bột %
   moisturePct Decimal? @map("moisture_pct") @db.Decimal(5, 2) // độ ẩm % (tối đa)
 
-  listPricePerTon Decimal  @map("list_price_per_ton") @db.Decimal(15, 0) // giá niêm yết / tấn
+  listPricePerTon Decimal  @map("list_price_per_ton") @db.Decimal(15, 0) // giá niêm yết / tấn (chưa gồm VAT)
+  vatRate         Int      @default(0) @map("vat_rate") @db.SmallInt // thuế suất GTGT mặc định, %: 0 | 5 | 8 | 10
   minStockKg      Int      @default(0) @map("min_stock_kg") // dưới mức này thì cảnh báo tồn thấp
   isActive        Boolean  @default(true) @map("is_active")
   createdAt       DateTime @default(now()) @map("created_at")
@@ -325,6 +326,9 @@ model Quote {
   status          QuoteStatus @default(DRAFT)
   validUntil      DateTime    @map("valid_until") @db.Date
   deliveryAddress String?     @map("delivery_address")
+  // Tiền: totalAmount = subtotalAmount (tiền hàng chưa thuế) + vatAmount + shippingFee (phí vận chuyển không tính thuế)
+  subtotalAmount  Decimal     @default(0) @map("subtotal_amount") @db.Decimal(15, 0)
+  vatAmount       Decimal     @default(0) @map("vat_amount") @db.Decimal(15, 0)
   shippingFee     Decimal     @default(0) @map("shipping_fee") @db.Decimal(15, 0)
   totalAmount     Decimal     @map("total_amount") @db.Decimal(15, 0)
   note            String?
@@ -345,8 +349,10 @@ model QuoteItem {
   quoteId     Int     @map("quote_id")
   productId   Int     @map("product_id")
   quantityKg  Int     @map("quantity_kg")
-  pricePerTon Decimal @map("price_per_ton") @db.Decimal(15, 0) // giá chào (có thể khác bảng giá)
-  lineAmount  Decimal @map("line_amount") @db.Decimal(15, 0)
+  pricePerTon Decimal @map("price_per_ton") @db.Decimal(15, 0) // giá chào (có thể khác bảng giá), chưa gồm VAT
+  lineAmount  Decimal @map("line_amount") @db.Decimal(15, 0) // tiền hàng chưa thuế
+  vatRate     Int     @map("vat_rate") @db.SmallInt // SAO CHÉP thuế suất của sản phẩm lúc lập báo giá
+  vatAmount   Decimal @default(0) @map("vat_amount") @db.Decimal(15, 0)
 
   quote   Quote   @relation(fields: [quoteId], references: [id], onDelete: Cascade)
   product Product @relation(fields: [productId], references: [id])
@@ -370,11 +376,14 @@ model Order {
   status          OrderStatus @default(PENDING)
   deliveryAddress String?     @map("delivery_address")
 
-  // Tiền: totalAmount = tổng lineAmount + shippingFee.
+  // Tiền: subtotalAmount = tổng lineAmount (chưa thuế), vatAmount = tổng thuế các dòng,
+  //       totalAmount = subtotalAmount + vatAmount + shippingFee = số khách phải trả (CHECK trong CSDL).
   // Trước khi hoàn tất: tính theo khối lượng đặt; khi hoàn tất: tính lại theo khối lượng cân thực tế.
-  shippingFee Decimal @default(0) @map("shipping_fee") @db.Decimal(15, 0)
-  totalAmount Decimal @default(0) @map("total_amount") @db.Decimal(15, 0)
-  paidAmount  Decimal @default(0) @map("paid_amount") @db.Decimal(15, 0) // cộng dồn từ Payment, cập nhật cùng transaction
+  subtotalAmount Decimal @default(0) @map("subtotal_amount") @db.Decimal(15, 0)
+  vatAmount      Decimal @default(0) @map("vat_amount") @db.Decimal(15, 0)
+  shippingFee    Decimal @default(0) @map("shipping_fee") @db.Decimal(15, 0)
+  totalAmount    Decimal @default(0) @map("total_amount") @db.Decimal(15, 0)
+  paidAmount     Decimal @default(0) @map("paid_amount") @db.Decimal(15, 0) // = tổng phân bổ phiếu thu vào đơn, cập nhật cùng transaction
   // Còn nợ của đơn = totalAmount - paidAmount (chỉ tính khi status = COMPLETED)
 
   orderedAt   DateTime  @default(now()) @map("ordered_at")
@@ -391,14 +400,14 @@ model Order {
   createdById  Int      @map("created_by_id")
   createdAt    DateTime @default(now()) @map("created_at")
 
-  customer         Customer        @relation(fields: [customerId], references: [id])
-  quote            Quote?          @relation(fields: [quoteId], references: [id])
-  createdBy        User            @relation("OrderCreatedBy", fields: [createdById], references: [id])
-  creditApprovedBy User?           @relation("OrderCreditApprovedBy", fields: [creditApprovedById], references: [id])
-  items            OrderItem[]
-  deliveries       Delivery[]
-  payments         Payment[]
-  stockMovements   StockMovement[]
+  customer           Customer            @relation(fields: [customerId], references: [id])
+  quote              Quote?              @relation(fields: [quoteId], references: [id])
+  createdBy          User                @relation("OrderCreatedBy", fields: [createdById], references: [id])
+  creditApprovedBy   User?               @relation("OrderCreditApprovedBy", fields: [creditApprovedById], references: [id])
+  items              OrderItem[]
+  deliveries         Delivery[]
+  paymentAllocations PaymentAllocation[]
+  stockMovements     StockMovement[]
 
   @@index([customerId, status])
   @@index([status, dueDate])
@@ -413,8 +422,10 @@ model OrderItem {
   productId   Int     @map("product_id")
   quantityKg  Int     @map("quantity_kg") // khối lượng đặt
   deliveredKg Int     @default(0) @map("delivered_kg") // cộng dồn khối lượng cân thực tế
-  pricePerTon Decimal @map("price_per_ton") @db.Decimal(15, 0) // giá chốt khi tạo đơn
-  lineAmount  Decimal @map("line_amount") @db.Decimal(15, 0) // = kg * giá/tấn / 1000 (làm tròn đồng)
+  pricePerTon Decimal @map("price_per_ton") @db.Decimal(15, 0) // giá chốt khi tạo đơn, chưa gồm VAT
+  lineAmount  Decimal @map("line_amount") @db.Decimal(15, 0) // = kg * giá/tấn / 1000 (làm tròn đồng), chưa thuế
+  vatRate     Int     @map("vat_rate") @db.SmallInt // SAO CHÉP thuế suất lúc tạo đơn: sản phẩm đổi thuế suất thì đơn cũ không đổi
+  vatAmount   Decimal @default(0) @map("vat_amount") @db.Decimal(15, 0) // = lineAmount * vatRate / 100 (làm tròn đồng)
 
   order         Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product       Product           @relation(fields: [productId], references: [id])
@@ -483,13 +494,13 @@ enum PaymentMethod {
   BANK_TRANSFER // chuyển khoản
 }
 
-// Mỗi lần thu tiền gắn với một đơn (thanh toán một phần hoặc đủ).
-// Ghi Payment và cộng Order.paidAmount trong CÙNG một transaction.
+// Phiếu thu gắn với KHÁCH: một lần khách chuyển tiền có thể trả cho nhiều đơn.
+// Số tiền được phân bổ (gạch nợ) vào từng đơn ở bảng payment_allocations; tổng phân bổ = amount.
+// Ghi phiếu thu, phân bổ và cộng Order.paidAmount trong CÙNG một transaction.
 model Payment {
   id          Int           @id @default(autoincrement())
   code        String        @unique // vd: PT-2611-0019
   customerId  Int           @map("customer_id")
-  orderId     Int           @map("order_id")
   amount      Decimal       @db.Decimal(15, 0) // > 0
   method      PaymentMethod
   reference   String? // số giao dịch ngân hàng
@@ -498,11 +509,25 @@ model Payment {
   createdById Int           @map("created_by_id")
   createdAt   DateTime      @default(now()) @map("created_at")
 
-  customer  Customer @relation(fields: [customerId], references: [id])
-  order     Order    @relation(fields: [orderId], references: [id])
-  createdBy User     @relation(fields: [createdById], references: [id])
+  customer    Customer            @relation(fields: [customerId], references: [id])
+  createdBy   User                @relation(fields: [createdById], references: [id])
+  allocations PaymentAllocation[]
 
   @@index([customerId, paidAt])
-  @@index([orderId])
   @@map("payments")
+}
+
+// Gạch nợ: phiếu thu trả bao nhiêu cho đơn nào. Mặc định gạch đơn có hạn trả sớm nhất trước (FIFO).
+model PaymentAllocation {
+  id        Int     @id @default(autoincrement())
+  paymentId Int     @map("payment_id")
+  orderId   Int     @map("order_id")
+  amount    Decimal @db.Decimal(15, 0) // > 0, không vượt số còn nợ của đơn lúc ghi
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  order   Order   @relation(fields: [orderId], references: [id])
+
+  @@unique([paymentId, orderId])
+  @@index([orderId])
+  @@map("payment_allocations")
 }

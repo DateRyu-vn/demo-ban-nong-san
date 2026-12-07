@@ -27,25 +27,30 @@ async function completedOrder(opts: {
   kg: number;
   amount: number;
   shipping?: number;
+  vatRate?: number; // thuế suất %, mặc định 0
   paid?: number;
   completedAt: Date;
   dueDate?: Date;
 }) {
   orderNo += 1;
   const shipping = opts.shipping ?? 0;
+  const vatRate = opts.vatRate ?? 0;
+  const vat = (opts.amount * vatRate) / 100;
   return prisma.order.create({
     data: {
       code: `DH-T-${orderNo}`,
       customerId: opts.customerId,
       status: 'COMPLETED',
       shippingFee: shipping,
-      totalAmount: opts.amount + shipping,
+      subtotalAmount: opts.amount,
+      vatAmount: vat,
+      totalAmount: opts.amount + vat + shipping,
       paidAmount: opts.paid ?? 0,
       completedAt: opts.completedAt,
       dueDate: opts.dueDate ?? dayOffset(30),
       createdById: 1,
       items: {
-        create: { productId: opts.productId, quantityKg: opts.kg, deliveredKg: opts.kg, pricePerTon: 1, lineAmount: opts.amount },
+        create: { productId: opts.productId, quantityKg: opts.kg, deliveredKg: opts.kg, pricePerTon: 1, lineAmount: opts.amount, vatRate, vatAmount: vat },
       },
     },
   });
@@ -54,7 +59,7 @@ async function completedOrder(opts: {
 beforeAll(async () => {
   await prisma.$connect();
   await prisma.$executeRawUnsafe(`
-    TRUNCATE app_settings, stock_adjustments, audit_logs, payments, delivery_lines, deliveries,
+    TRUNCATE app_settings, stock_adjustments, audit_logs, payment_allocations, payments, delivery_lines, deliveries,
              order_allocations, order_items, orders, quote_items, quotes, quote_requests,
              stock_movements, lots, price_list_items, customers, products, users
     RESTART IDENTITY CASCADE`);
@@ -77,9 +82,10 @@ beforeAll(async () => {
   await completedOrder({ customerId: 1, productId: 1, kg: 1000, amount: 6_000_000, completedAt: new Date('2026-11-30T16:30:00Z') });
   // 01/12 00:30 giờ VN = 30/11 17:30 UTC → tháng 12 (nếu tính theo UTC sẽ sai thành tháng 11)
   await completedOrder({ customerId: 1, productId: 2, kg: 2000, amount: 10_000_000, shipping: 500_000, completedAt: new Date('2026-11-30T17:30:00Z') });
-  await completedOrder({ customerId: 2, productId: 1, kg: 3000, amount: 18_000_000, completedAt: new Date('2026-12-02T03:00:00Z') });
+  // Đơn có thuế 5%: 18.000.000 đ tiền hàng + 900.000 đ thuế
+  await completedOrder({ customerId: 2, productId: 1, kg: 3000, amount: 18_000_000, vatRate: 5, completedAt: new Date('2026-12-02T03:00:00Z') });
   // Đơn chưa hoàn tất: không được tính
-  await prisma.order.create({ data: { code: 'DH-T-PENDING', customerId: 2, status: 'CONFIRMED', totalAmount: 99_000_000, createdById: 1 } });
+  await prisma.order.create({ data: { code: 'DH-T-PENDING', customerId: 2, status: 'CONFIRMED', subtotalAmount: 99_000_000, totalAmount: 99_000_000, createdById: 1 } });
 });
 afterAll(() => prisma.$disconnect());
 
@@ -87,22 +93,24 @@ describe('Doanh thu, sản lượng', () => {
   it('nhóm theo tháng dùng giờ Việt Nam (đơn 00:30 ngày 1/12 thuộc tháng 12)', async () => {
     const r = await reports.sales(reports.period('2026-11-01', '2026-12-31'), 'month');
     expect(r.rows).toEqual([
-      { key: '2026-11', label: '11/2026', orderCount: 1, quantityKg: 1000, goodsAmount: '6000000' },
-      { key: '2026-12', label: '12/2026', orderCount: 2, quantityKg: 5000, goodsAmount: '28000000' },
+      { key: '2026-11', label: '11/2026', orderCount: 1, quantityKg: 1000, goodsAmount: '6000000', vatAmount: '0' },
+      { key: '2026-12', label: '12/2026', orderCount: 2, quantityKg: 5000, goodsAmount: '28000000', vatAmount: '900000' },
     ]);
-    // Tổng: doanh thu hàng + phí vận chuyển; đơn chưa hoàn tất không tính
+    // Doanh thu chưa thuế = tiền hàng + phí vận chuyển; thuế tách riêng; đơn chưa hoàn tất không tính
     expect(r.totals).toEqual({
       orderCount: 3,
       quantityKg: 6000,
       goodsAmount: '34000000',
       shippingFee: '500000',
       revenue: '34500000',
+      vatAmount: '900000',
+      totalPayable: '35400000',
     });
   });
 
   it('lọc khoảng ngày tính trọn ngày cuối theo giờ VN', async () => {
     const r = await reports.sales(reports.period('2026-12-01', '2026-12-01'), 'day');
-    expect(r.rows).toEqual([{ key: '2026-12-01', label: '01/12/2026', orderCount: 1, quantityKg: 2000, goodsAmount: '10000000' }]);
+    expect(r.rows).toEqual([{ key: '2026-12-01', label: '01/12/2026', orderCount: 1, quantityKg: 2000, goodsAmount: '10000000', vatAmount: '0' }]);
   });
 
   it('theo khách xếp doanh thu cao xuống thấp; theo sản phẩm cộng đúng', async () => {
@@ -147,8 +155,8 @@ describe('Công nợ theo tuổi nợ', () => {
       overdue31to60: '2000000',
       overdueOver60: '2000000',
       dueSoon: '9000000', // 4tr (còn 3 ngày) + 5tr (hôm nay)
-      notDue: '18000000', // đơn tháng 12, hạn 30 ngày
-      total: '32000000',
+      notDue: '18900000', // đơn tháng 12 (gồm 5% thuế), hạn 30 ngày
+      total: '32900000',
       oldestDueDate: formatDateOnly(dayOffset(-90)),
     });
 
@@ -201,6 +209,7 @@ describe('Xuất Excel', () => {
     const ws = wb.getWorksheet('Theo tháng')!;
     expect(ws.getCell('D4').value).toBe(6_000_000); // số, không phải chuỗi
     expect(ws.getCell('D6').value).toMatchObject({ formula: 'SUM(D4:D5)', result: 34_000_000 });
+    expect(ws.getCell('E6').value).toMatchObject({ formula: 'SUM(E4:E5)', result: 900_000 }); // thuế GTGT tách cột
 
     // Theo sản phẩm: cột số đơn không có SUM (một đơn nhiều sản phẩm sẽ bị đếm trùng)
     const byProd = wb.getWorksheet('Theo sản phẩm')!;

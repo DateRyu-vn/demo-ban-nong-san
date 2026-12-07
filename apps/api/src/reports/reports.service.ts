@@ -8,8 +8,10 @@ import { GroupBy } from './reports.dto';
 /**
  * QUY ƯỚC SỐ LIỆU (ghi rõ để báo cáo nào cũng khớp nhau):
  * - Doanh thu, sản lượng ghi nhận khi đơn HOÀN TẤT (completed_at), vì lúc đó mới chốt số cân và số tiền.
- * - Sản lượng = khối lượng giao thực tế (delivered_kg). Doanh thu hàng = tổng tiền dòng (line_amount).
+ * - Sản lượng = khối lượng giao thực tế (delivered_kg). Doanh thu hàng = tổng tiền dòng CHƯA THUẾ (line_amount).
+ *   Thuế GTGT (vat_amount) tách riêng: thuế là tiền thu hộ nhà nước, không phải doanh thu.
  *   Phí vận chuyển tách riêng, không tính vào doanh thu hàng của từng sản phẩm.
+ * - Tổng thanh toán = doanh thu hàng + thuế + phí vận chuyển = total_amount của đơn.
  * - Ngày, tháng tính theo giờ Việt Nam.
  * - Công nợ = total_amount - paid_amount của đơn hoàn tất (cùng công thức với DebtService).
  */
@@ -26,7 +28,8 @@ export interface SalesRow {
   label: string;
   orderCount: number;
   quantityKg: number;
-  goodsAmount: string;
+  goodsAmount: string; // chưa thuế
+  vatAmount: string;
 }
 
 // Mỗi kiểu nhóm tương ứng một đoạn SQL CỐ ĐỊNH (không ghép chuỗi người dùng gửi lên → không bị SQL injection)
@@ -73,12 +76,13 @@ export class ReportsService {
   async sales(p: Period, groupBy: GroupBy) {
     const g = GROUPING[groupBy];
     const rows = await this.prisma.$queryRaw<
-      { key: string; label: string; order_count: bigint; quantity_kg: bigint; goods_amount: Prisma.Decimal }[]
+      { key: string; label: string; order_count: bigint; quantity_kg: bigint; goods_amount: Prisma.Decimal; vat_amount: Prisma.Decimal }[]
     >`
       SELECT ${g.key} AS key, ${g.label} AS label,
              COUNT(DISTINCT o.id)  AS order_count,
              SUM(oi.delivered_kg)  AS quantity_kg,
-             SUM(oi.line_amount)   AS goods_amount
+             SUM(oi.line_amount)   AS goods_amount,
+             SUM(oi.vat_amount)    AS vat_amount
       FROM orders o
       JOIN order_items oi ON oi.order_id = o.id
       JOIN customers c    ON c.id = o.customer_id
@@ -91,10 +95,16 @@ export class ReportsService {
 
     // Tổng tính riêng trên bảng orders: số đơn không bị đếm trùng, có cả phí vận chuyển
     const [t] = await this.prisma.$queryRaw<
-      { order_count: bigint; quantity_kg: bigint | null; goods_amount: Prisma.Decimal | null; shipping_fee: Prisma.Decimal | null }[]
+      {
+        order_count: bigint;
+        quantity_kg: bigint | null;
+        goods_amount: Prisma.Decimal | null;
+        vat_amount: Prisma.Decimal | null;
+        shipping_fee: Prisma.Decimal | null;
+      }[]
     >`
       WITH done AS (
-        SELECT o.id, o.total_amount, o.shipping_fee
+        SELECT o.id, o.subtotal_amount, o.vat_amount, o.shipping_fee
         FROM orders o
         WHERE o.status = 'COMPLETED'
           AND o.completed_at AT TIME ZONE 'UTC' >= ${p.start}
@@ -102,10 +112,12 @@ export class ReportsService {
       )
       SELECT (SELECT COUNT(*) FROM done) AS order_count,
              (SELECT SUM(oi.delivered_kg) FROM order_items oi WHERE oi.order_id IN (SELECT id FROM done)) AS quantity_kg,
-             (SELECT SUM(total_amount - shipping_fee) FROM done) AS goods_amount,
+             (SELECT SUM(subtotal_amount) FROM done) AS goods_amount,
+             (SELECT SUM(vat_amount) FROM done) AS vat_amount,
              (SELECT SUM(shipping_fee) FROM done) AS shipping_fee`;
 
     const goods = t.goods_amount ?? new Prisma.Decimal(0);
+    const vat = t.vat_amount ?? new Prisma.Decimal(0);
     const shipping = t.shipping_fee ?? new Prisma.Decimal(0);
     return {
       from: p.from,
@@ -118,6 +130,7 @@ export class ReportsService {
           orderCount: Number(r.order_count),
           quantityKg: Number(r.quantity_kg),
           goodsAmount: r.goods_amount.toString(),
+          vatAmount: r.vat_amount.toString(),
         }),
       ),
       totals: {
@@ -125,7 +138,9 @@ export class ReportsService {
         quantityKg: Number(t.quantity_kg ?? 0),
         goodsAmount: goods.toString(),
         shippingFee: shipping.toString(),
-        revenue: goods.plus(shipping).toString(), // = tổng tiền các đơn hoàn tất
+        revenue: goods.plus(shipping).toString(), // doanh thu chưa thuế = tiền hàng + phí vận chuyển
+        vatAmount: vat.toString(),
+        totalPayable: goods.plus(shipping).plus(vat).toString(), // = tổng total_amount các đơn hoàn tất
       },
     };
   }

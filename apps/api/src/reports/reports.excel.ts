@@ -90,9 +90,11 @@ export async function buildReportWorkbook(data: {
   const lines: [string, number, boolean][] = [
     ['Số đơn hoàn tất', t.orderCount, false],
     ['Sản lượng giao (kg)', t.quantityKg, true],
-    ['Doanh thu hàng (đ)', n(t.goodsAmount), true],
+    ['Doanh thu hàng, chưa thuế (đ)', n(t.goodsAmount), true],
     ['Phí vận chuyển (đ)', n(t.shippingFee), true],
-    ['Tổng doanh thu (đ)', n(t.revenue), true],
+    ['Doanh thu chưa thuế (đ)', n(t.revenue), true],
+    ['Thuế GTGT (đ)', n(t.vatAmount), true],
+    ['Tổng thanh toán, gồm thuế (đ)', n(t.totalPayable), true],
     ['Tổng công nợ (đ)', n(debts.totals.total), true],
     [`Đến hạn trong ${debts.dueSoonDays} ngày (đ)`, n(debts.totals.dueSoon), true],
     [
@@ -116,10 +118,18 @@ export async function buildReportWorkbook(data: {
       ? { header: 'Số đơn có SP này', key: 'orderCount', width: 12 }
       : { header: 'Số đơn', key: 'orderCount', width: 10, sum: true },
     { header: 'Sản lượng (kg)', key: 'quantityKg', width: 16, money: true, sum: true },
-    { header: 'Doanh thu hàng (đ)', key: 'goodsAmount', width: 20, money: true, sum: true },
+    { header: 'Doanh thu hàng, chưa thuế (đ)', key: 'goodsAmount', width: 20, money: true, sum: true },
+    { header: 'Thuế GTGT (đ)', key: 'vatAmount', width: 16, money: true, sum: true },
+    { header: 'Tiền hàng gồm thuế (đ)', key: 'goodsWithVat', width: 20, money: true, sum: true },
   ];
   const salesRows = (s: Sales, withCode: boolean) =>
-    s.rows.map((r) => ({ ...r, label: withCode ? `${r.key} · ${r.label}` : r.label, goodsAmount: n(r.goodsAmount) }));
+    s.rows.map((r) => ({
+      ...r,
+      label: withCode ? `${r.key} · ${r.label}` : r.label,
+      goodsAmount: n(r.goodsAmount),
+      vatAmount: n(r.vatAmount),
+      goodsWithVat: n(r.goodsAmount) + n(r.vatAmount),
+    }));
 
   addTable(wb, 'Theo tháng', `Doanh thu, sản lượng theo tháng ${period}`, salesCols('Tháng'), salesRows(data.byMonth, false));
   addTable(wb, 'Theo ngày', `Doanh thu, sản lượng theo ngày ${period}`, salesCols('Ngày'), salesRows(data.byDay, false));

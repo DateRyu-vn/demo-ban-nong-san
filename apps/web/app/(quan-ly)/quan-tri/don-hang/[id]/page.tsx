@@ -13,6 +13,8 @@ interface OrderDetail {
   code: string;
   status: string;
   deliveryAddress: string | null;
+  subtotalAmount: string;
+  vatAmount: string;
   shippingFee: string;
   totalAmount: string;
   paidAmount: string;
@@ -34,6 +36,8 @@ interface OrderDetail {
     deliveredKg: number;
     pricePerTon: string;
     lineAmount: string;
+    vatRate: number;
+    vatAmount: string;
     product: { code: string; name: string };
     allocations: { id: number; reservedKg: number; lot: { code: string } }[];
   }[];
@@ -48,7 +52,12 @@ interface OrderDetail {
     weighedAt: string;
     lines: { id: number; orderItemId: number; qtyKg: number; lot: { code: string } }[];
   }[];
-  payments: { id: number; code: string; amount: string; method: string; reference: string | null; paidAt: string }[];
+  // Phần tiền của từng phiếu thu đã gạch vào đơn này (một phiếu thu có thể trả cho nhiều đơn)
+  paymentAllocations: {
+    id: number;
+    amount: string;
+    payment: { id: number; code: string; amount: string; method: string; reference: string | null; paidAt: string };
+  }[];
 }
 
 export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -87,7 +96,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
 
       <div className="grid grid-4" style={{ marginBottom: 18 }}>
         <div className="kpi">
-          <div className="kpi-label">Tổng tiền</div>
+          <div className="kpi-label">Tổng thanh toán (gồm VAT)</div>
           <div className="kpi-value">{money(o.totalAmount)}</div>
         </div>
         <div className="kpi">
@@ -115,6 +124,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 <th className="num">Đã giao (cân)</th>
                 <th className="num">Giá / tấn</th>
                 <th className="num">Thành tiền</th>
+                <th className="num">VAT</th>
                 <th>Lô đang giữ</th>
               </tr>
             </thead>
@@ -126,6 +136,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   <td className="num">{kg(i.deliveredKg)}</td>
                   <td className="num">{money(i.pricePerTon)}</td>
                   <td className="num">{money(i.lineAmount)}</td>
+                  <td className="num">
+                    {money(i.vatAmount)}
+                    <div className="muted small">{i.vatRate}%</div>
+                  </td>
                   <td className="small">
                     {i.allocations
                       .filter((a) => a.reservedKg > 0)
@@ -134,12 +148,25 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   </td>
                 </tr>
               ))}
-              <tr>
-                <td colSpan={4}>Phí vận chuyển</td>
-                <td className="num">{money(o.shippingFee)}</td>
-                <td />
-              </tr>
             </tbody>
+            <tfoot>
+              <tr>
+                <th colSpan={4}>Tiền hàng chưa thuế · thuế GTGT</th>
+                <th className="num">{money(o.subtotalAmount)}</th>
+                <th className="num">{money(o.vatAmount)}</th>
+                <th />
+              </tr>
+              <tr>
+                <th colSpan={5}>Phí vận chuyển (không tính thuế)</th>
+                <th className="num">{money(o.shippingFee)}</th>
+                <th />
+              </tr>
+              <tr>
+                <th colSpan={5}>Tổng thanh toán</th>
+                <th className="num">{money(o.totalAmount)}</th>
+                <th />
+              </tr>
+            </tfoot>
           </table>
         </div>
         <dl className="dl" style={{ marginTop: 12 }}>
@@ -259,24 +286,33 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           <h2>Phiếu thu</h2>
           <table>
             <tbody>
-              {o.payments.map((p) => (
-                <tr key={p.id}>
-                  <td>{p.code}</td>
+              {o.paymentAllocations.map(({ id, amount, payment: p }) => (
+                <tr key={id}>
+                  <td>
+                    <Link href={`/quan-tri/thu-tien/${p.id}`}>{p.code}</Link>
+                  </td>
                   <td>{date(p.paidAt)}</td>
                   <td>
                     {PAYMENT_METHOD[p.method]}
                     {p.reference && <div className="muted small">{p.reference}</div>}
                   </td>
-                  <td className="num">{money(p.amount)}</td>
+                  <td className="num">
+                    {money(amount)}
+                    {amount !== p.amount && <div className="muted small">phiếu {money(p.amount)}, gạch nhiều đơn</div>}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          {o.payments.length === 0 && <Empty>Chưa thu tiền.</Empty>}
+          {o.paymentAllocations.length === 0 && <Empty>Chưa thu tiền.</Empty>}
 
           {can(me, 'ACCOUNTANT') && s === 'COMPLETED' && Number(o.outstanding) > 0 && (
             <>
-              <h3 style={{ marginTop: 14 }}>Ghi phiếu thu</h3>
+              <h3 style={{ marginTop: 14 }}>Ghi phiếu thu cho đơn này</h3>
+              <p className="muted small">
+                Khách trả một lần cho nhiều đơn?{' '}
+                <Link href={`/quan-tri/thu-tien/moi?customerId=${o.customer.id}`}>Lập phiếu thu gạch nợ nhiều đơn</Link>
+              </p>
               <ActionForm action={addPayment.bind(null, o.id)}>
                 <div className="form-grid">
                   <div className="field">

@@ -39,7 +39,9 @@ export default async function ProductDetail({ params }: { params: Promise<{ id: 
               {SALE_UNIT[p.saleUnit]} ({kg(p.kgPerUnit)} / đơn vị)
             </dd>
             <dt>Giá niêm yết</dt>
-            <dd>{money(p.listPricePerTon)} / tấn</dd>
+            <dd>
+              {money(p.listPricePerTon)} / tấn, chưa VAT (thuế suất {p.vatRate}%)
+            </dd>
             <dt>Chỉ tiêu cam kết</dt>
             <dd>
               Béo {pct(p.fatPct)} · Tinh bột {pct(p.starchPct)} · Ẩm tối đa {pct(p.moisturePct)}

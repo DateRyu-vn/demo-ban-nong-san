@@ -4,7 +4,9 @@
  * Cách làm: mô phỏng 6 tháng hoạt động theo từng ngày, tính mọi thứ trong bộ nhớ
  * (lô nhập, đơn, giữ hàng, chuyến giao, thanh toán) rồi ghi vào CSDL bằng createMany.
  * Nhờ mô phỏng theo thời gian nên số liệu KHỚP NHAU:
- *   tồn lô = nhập - xuất,  giữ hàng = tổng phân bổ còn lại,  đã trả = tổng phiếu thu.
+ *   tồn lô = nhập - xuất,  giữ hàng = tổng phân bổ còn lại,
+ *   đã trả của đơn = tổng gạch nợ vào đơn,  tiền phiếu thu = tổng gạch nợ của phiếu,
+ *   tổng đơn = tiền hàng + thuế + phí vận chuyển.
  *
  * Chạy: npm run db:seed   (xoá sạch dữ liệu cũ rồi sinh lại, kết quả luôn giống nhau)
  */
@@ -19,6 +21,9 @@ faker.seed(2026); // cố định để lần nào seed cũng ra cùng dữ li�
 // Mật khẩu chung cho các tài khoản demo (chỉ dùng ở máy local / bản demo)
 const DEMO_PASSWORD = 'PhuSa@2026';
 const DAYS = 183; // khoảng 6 tháng
+// Đơn đã quá hạn: tỉ lệ trả đủ / (trả đủ + trả một phần); còn lại là chưa trả đồng nào
+const OVERDUE_PAID_FULL = 0.98;
+const OVERDUE_PAID_PART = 0.995;
 
 // ─────────────────────────── Tiện ích ───────────────────────────
 
@@ -50,6 +55,17 @@ function roundTo(n: number, step: number) {
 /** Thành tiền = kg × giá/tấn ÷ 1000, làm tròn đến đồng */
 function amountOf(kg: number, pricePerTon: number) {
   return Math.round((kg * pricePerTon) / 1000);
+}
+/** Thuế GTGT của dòng = tiền hàng × thuế suất % (làm tròn đến đồng, cùng cách với API) */
+function vatOf(amount: number, ratePct: number) {
+  return Math.round((amount * ratePct) / 100);
+}
+/**
+ * Thuế suất GTGT mặc định theo nhóm hàng. SỐ LIỆU DEMO: thực tế mỗi mặt hàng (thức ăn chăn nuôi,
+ * gạo bán cho doanh nghiệp...) có quy định riêng, kế toán sẽ xác nhận rồi sửa ở trang sản phẩm.
+ */
+function vatRateOf(category: ProductCategory) {
+  return category === 'BY_PRODUCT' ? 10 : 5;
 }
 /**
  * Cột kiểu DATE (@db.Date): Prisma lấy phần ngày theo UTC. Ngày giờ địa phương (UTC+7) lúc 00:00
@@ -121,7 +137,7 @@ const CUSTOMER_SPECS: CustomerSpec[] = [
 async function main() {
   console.log('Xoá dữ liệu cũ...');
   await prisma.$executeRawUnsafe(`
-    TRUNCATE app_settings, stock_adjustments, audit_logs, payments, delivery_lines, deliveries, order_allocations, order_items,
+    TRUNCATE app_settings, stock_adjustments, audit_logs, payment_allocations, payments, delivery_lines, deliveries, order_allocations, order_items,
              orders, quote_items, quotes, quote_requests, stock_movements, lots,
              price_list_items, customers, products, users
     RESTART IDENTITY CASCADE`);
@@ -137,7 +153,7 @@ async function main() {
   const [OWNER, ACCOUNTANT, SALES, WAREHOUSE] = [1, 2, 3, 4];
 
   // 2) Sản phẩm
-  const products = PRODUCTS.map((p, i) => ({ id: i + 1, ...p }));
+  const products = PRODUCTS.map((p, i) => ({ id: i + 1, ...p, vatRate: vatRateOf(p.category) }));
 
   // 3) Bảng giá: 2 đợt (đầu kỳ và đổi giá theo vụ ~3 tháng trước)
   const priceChangeDate = addDays(startDate, 90);
@@ -197,6 +213,7 @@ async function main() {
   const deliveries: any[] = [];
   const deliveryLines: any[] = [];
   const payments: any[] = [];
+  const paymentAllocations: any[] = [];
   const quoteRequests: any[] = [];
   const quotes: any[] = [];
   const quoteItems: any[] = [];
@@ -328,23 +345,25 @@ async function main() {
       if (cust.priceGroup === 'FACTORY' || chance(0.25)) {
         const quoteId = quotes.length + 1;
         const qDate = addDays(orderedAt, -int(1, 3));
-        quotes.push({ id: quoteId, code: docCode('BG', qDate, quoteId), customerId: cust.id, quoteRequestId: null, status: 'ACCEPTED', validUntil: addDays(startOfDay(qDate), 7), deliveryAddress: order.deliveryAddress, shippingFee, totalAmount: 0, note: null, createdById: SALES, createdAt: qDate });
-        let qTotal = shippingFee;
+        let qSub = 0;
+        let qVat = 0;
         for (const it of items) {
           const amt = amountOf(it.qty, it.price);
-          qTotal += amt;
-          quoteItems.push({ quoteId, productId: it.product.id, quantityKg: it.qty, pricePerTon: it.price, lineAmount: amt });
+          const vat = vatOf(amt, it.product.vatRate);
+          qSub += amt;
+          qVat += vat;
+          quoteItems.push({ quoteId, productId: it.product.id, quantityKg: it.qty, pricePerTon: it.price, lineAmount: amt, vatRate: it.product.vatRate, vatAmount: vat });
         }
-        quotes[quoteId - 1].totalAmount = qTotal;
+        quotes.push({ id: quoteId, code: docCode('BG', qDate, quoteId), customerId: cust.id, quoteRequestId: null, status: 'ACCEPTED', validUntil: addDays(startOfDay(qDate), 7), deliveryAddress: order.deliveryAddress, subtotalAmount: qSub, vatAmount: qVat, shippingFee, totalAmount: qSub + qVat + shippingFee, note: null, createdById: SALES, createdAt: qDate });
         order.quoteId = quoteId;
       }
 
       // Dòng đơn + giữ hàng
-      let total = shippingFee;
       const itemRows: any[] = [];
       for (const it of items) {
         const itemId = orderItems.length + 1;
-        const row: any = { id: itemId, orderId, productId: it.product.id, quantityKg: it.qty, deliveredKg: 0, pricePerTon: it.price, lineAmount: amountOf(it.qty, it.price) };
+        const amt = amountOf(it.qty, it.price);
+        const row: any = { id: itemId, orderId, productId: it.product.id, quantityKg: it.qty, deliveredKg: 0, pricePerTon: it.price, lineAmount: amt, vatRate: it.product.vatRate, vatAmount: vatOf(amt, it.product.vatRate) };
         orderItems.push(row);
         itemRows.push({ row, picks: it.picks });
         if (status === 'PENDING') continue; // chưa xác nhận → chưa giữ hàng
@@ -417,49 +436,80 @@ async function main() {
             }
           }
           // Chốt tiền theo khối lượng cân thực tế
-          for (const ir of itemRows) ir.row.lineAmount = amountOf(ir.row.deliveredKg, ir.row.pricePerTon);
+          for (const ir of itemRows) {
+            ir.row.lineAmount = amountOf(ir.row.deliveredKg, ir.row.pricePerTon);
+            ir.row.vatAmount = vatOf(ir.row.lineAmount, ir.row.vatRate);
+          }
           order.completedAt = completedAt;
           order.dueDate = addDays(startOfDay(completedAt), cust.paymentTermDays);
           audits.push({ userId: WAREHOUSE, action: 'ORDER_COMPLETE', entityType: 'Order', entityId: String(orderId), detail: { code: order.code }, createdAt: completedAt });
         }
       }
 
-      for (const ir of itemRows) total += Number(ir.row.lineAmount);
-      order.totalAmount = total;
+      order.subtotalAmount = itemRows.reduce((s, ir) => s + ir.row.lineAmount, 0);
+      order.vatAmount = itemRows.reduce((s, ir) => s + ir.row.vatAmount, 0);
+      order.totalAmount = order.subtotalAmount + order.vatAmount + shippingFee;
       if (order.quoteId === null) delete order.quoteId;
     }
   }
 
-  // 6) Thanh toán cho các đơn đã hoàn tất
+  // 6) Thanh toán cho các đơn đã hoàn tất.
+  // Bước 1: quyết định mỗi đơn được trả bao nhiêu, vào ngày nào (các "khoản trả").
+  type Part = { orderId: number; customerId: number; amount: number; paidAt: Date; method: 'CASH' | 'BANK_TRANSFER' };
+  const parts: Part[] = [];
   for (const o of orders) {
     if (o.status !== 'COMPLETED' || o.completedAt > today) continue;
     const cust = customers[o.customerId - 1];
     const due: Date = o.dueDate;
     const overdue = due < today;
-    // Xác suất: đơn quá hạn phần lớn đã trả đủ; một số khách chậm trả để báo cáo có công nợ quá hạn
+    // Xác suất: đơn quá hạn gần như đã trả đủ; vài khách chậm trả để báo cáo có công nợ quá hạn
+    // (nợ quá hạn khoảng 15–20% tổng nợ, phần lớn nợ còn lại là đơn chưa tới hạn)
     let ratio: number;
     const r = faker.number.float({ min: 0, max: 1 });
     if (cust.paymentTermDays === 0) ratio = 1; // khách lẻ trả ngay khi giao
-    else if (overdue) ratio = r < 0.9 ? 1 : r < 0.97 ? faker.number.float({ min: 0.3, max: 0.8 }) : 0;
+    else if (overdue) ratio = r < OVERDUE_PAID_FULL ? 1 : r < OVERDUE_PAID_PART ? faker.number.float({ min: 0.3, max: 0.8 }) : 0;
     else ratio = r < 0.35 ? 1 : r < 0.65 ? faker.number.float({ min: 0.3, max: 0.7 }) : 0;
 
     // Trả đủ thì đúng bằng tổng đơn; trả một phần thì làm tròn XUỐNG nghìn đồng (không bao giờ trả dư)
     const toPay = ratio === 1 ? o.totalAmount : Math.floor((o.totalAmount * ratio) / 1000) * 1000;
     if (toPay <= 0) continue;
-    const parts = toPay === o.totalAmount && chance(0.6) ? 1 : chance(0.5) ? 2 : 1;
+    const count = toPay === o.totalAmount && chance(0.6) ? 1 : chance(0.5) ? 2 : 1;
     let paid = 0;
-    for (let i = 0; i < parts; i++) {
-      const amount = i === parts - 1 ? toPay - paid : Math.round(toPay / parts / 1000) * 1000;
+    for (let i = 0; i < count; i++) {
+      const amount = i === count - 1 ? toPay - paid : Math.round(toPay / count / 1000) * 1000;
       const latest = due < today ? due : today;
       const span = Math.max(0, Math.round((latest.getTime() - startOfDay(o.completedAt).getTime()) / DAY_MS));
-      const paidAt = atHour(addDays(startOfDay(o.completedAt), Math.min(span, int(0, span) + i)), int(8, 16));
+      let paidAt = atHour(addDays(startOfDay(o.completedAt), Math.min(span, int(0, span) + i)), int(8, 16));
+      // Trả ngay trong ngày giao xong: phiếu thu phải SAU giờ hoàn tất đơn (18h)
+      if (paidAt <= o.completedAt) paidAt = new Date(o.completedAt.getTime() + (30 + i * 15) * 60_000);
       if (paidAt > new Date()) continue;
       const method = cust.paymentTermDays === 0 && chance(0.6) ? 'CASH' : 'BANK_TRANSFER';
-      payments.push({ id: payments.length + 1, code: docCode('PT', paidAt, payments.length + 1), customerId: o.customerId, orderId: o.id, amount, method, reference: method === 'BANK_TRANSFER' ? `FT${faker.string.numeric(10)}` : null, paidAt, note: null, createdById: ACCOUNTANT, createdAt: paidAt });
-      audits.push({ userId: ACCOUNTANT, action: 'PAYMENT_CREATE', entityType: 'Order', entityId: String(o.id), detail: { amount }, createdAt: paidAt });
+      parts.push({ orderId: o.id, customerId: o.customerId, amount, paidAt, method });
       paid += amount;
     }
     o.paidAmount = paid;
+  }
+
+  // Bước 2: gom các khoản của cùng khách, cùng hình thức, cùng tuần thành MỘT phiếu thu gạch nhiều đơn
+  // (giống thực tế: đại lý chuyển một lần cho mấy đơn). Ngày phiếu = ngày muộn nhất trong nhóm.
+  const groups = new Map<string, Part[]>();
+  for (const pt of parts) {
+    const week = Math.floor((startOfDay(pt.paidAt).getTime() - startDate.getTime()) / DAY_MS / 7);
+    const key = `${pt.customerId}|${pt.method}|${week}`;
+    groups.set(key, [...(groups.get(key) ?? []), pt]);
+  }
+  const receipts = [...groups.values()]
+    .map((g) => ({ g, paidAt: new Date(Math.max(...g.map((pt) => pt.paidAt.getTime()))) }))
+    .sort((a, b) => a.paidAt.getTime() - b.paidAt.getTime());
+  for (const { g, paidAt } of receipts) {
+    const id = payments.length + 1;
+    const byOrder = new Map<number, number>();
+    for (const pt of g) byOrder.set(pt.orderId, (byOrder.get(pt.orderId) ?? 0) + pt.amount);
+    const amount = g.reduce((s, pt) => s + pt.amount, 0);
+    const method = g[0].method;
+    payments.push({ id, code: docCode('PT', paidAt, id), customerId: g[0].customerId, amount, method, reference: method === 'BANK_TRANSFER' ? `FT${faker.string.numeric(10)}` : null, paidAt, note: byOrder.size > 1 ? `Thanh toán ${byOrder.size} đơn` : null, createdById: ACCOUNTANT, createdAt: paidAt });
+    for (const [orderId, amt] of byOrder) paymentAllocations.push({ paymentId: id, orderId, amount: amt });
+    audits.push({ userId: ACCOUNTANT, action: 'PAYMENT_CREATE', entityType: 'Customer', entityId: String(g[0].customerId), detail: { code: docCode('PT', paidAt, id), amount, orders: byOrder.size }, createdAt: paidAt });
   }
 
   // 7) Một đơn đang chờ do vượt hạn mức đã được Chủ duyệt (minh hoạ duyệt vượt)
@@ -497,8 +547,10 @@ async function main() {
       const price = priceAt(p.id, known.priceGroup, createdAt);
       const qty = quoteRequests[reqId - 1].quantityKg;
       const st = faker.helpers.arrayElement(['DRAFT', 'SENT', 'SENT', 'REJECTED', 'EXPIRED']);
-      quotes.push({ id: quoteId, code: docCode('BG', createdAt, quoteId), customerId: known.id, quoteRequestId: reqId, status: st, validUntil: addDays(startOfDay(createdAt), 7), deliveryAddress: `${known.address}, ${known.province}`, shippingFee: 0, totalAmount: amountOf(qty, price), note: null, createdById: SALES, createdAt: addDays(createdAt, 0.1) });
-      quoteItems.push({ quoteId, productId: p.id, quantityKg: qty, pricePerTon: price, lineAmount: amountOf(qty, price) });
+      const amt = amountOf(qty, price);
+      const vat = vatOf(amt, p.vatRate);
+      quotes.push({ id: quoteId, code: docCode('BG', createdAt, quoteId), customerId: known.id, quoteRequestId: reqId, status: st, validUntil: addDays(startOfDay(createdAt), 7), deliveryAddress: `${known.address}, ${known.province}`, subtotalAmount: amt, vatAmount: vat, shippingFee: 0, totalAmount: amt + vat, note: null, createdById: SALES, createdAt: addDays(createdAt, 0.1) });
+      quoteItems.push({ quoteId, productId: p.id, quantityKg: qty, pricePerTon: price, lineAmount: amt, vatRate: p.vatRate, vatAmount: vat });
     }
   }
 
@@ -509,7 +561,7 @@ async function main() {
     data: products.map((p) => ({
       id: p.id, code: p.code, slug: p.code.toLowerCase(), name: p.name, nameEn: p.nameEn, category: p.category,
       description: p.description, saleUnit: p.saleUnit, kgPerUnit: p.kgPerUnit, fatPct: p.fat, starchPct: p.starch,
-      moisturePct: p.moisture, listPricePerTon: p.listPrice, minStockKg: p.minStockKg,
+      moisturePct: p.moisture, listPricePerTon: p.listPrice, vatRate: p.vatRate, minStockKg: p.minStockKg,
     })),
   });
   await prisma.priceListItem.createMany({ data: priceRows.map((r) => ({ ...r, effectiveFrom: dateOnly(r.effectiveFrom) })) });
@@ -527,6 +579,7 @@ async function main() {
   await prisma.deliveryLine.createMany({ data: deliveryLines });
   await prisma.stockMovement.createMany({ data: movements }); // sau đơn và phiếu giao vì có khoá ngoại tới hai bảng này
   await prisma.payment.createMany({ data: payments });
+  await prisma.paymentAllocation.createMany({ data: paymentAllocations });
   await prisma.auditLog.createMany({ data: audits });
 
   // Vì đã tự gán id, cần đẩy sequence lên để bản ghi tạo sau không trùng id
@@ -538,8 +591,8 @@ async function main() {
   const completed = orders.filter((o) => o.status === 'COMPLETED');
   const debt = completed.reduce((s, o) => s + o.totalAmount - o.paidAmount, 0);
   const overdueDebt = completed.filter((o) => o.dueDate < today).reduce((s, o) => s + o.totalAmount - o.paidAmount, 0);
-  console.log(`Xong: ${users.length} tài khoản, ${products.length} sản phẩm, ${customers.length} khách, ${lots.length} lô, ${orders.length} đơn (${completed.length} hoàn tất), ${deliveries.length} chuyến giao, ${payments.length} phiếu thu.`);
-  console.log(`Công nợ hiện tại: ${debt.toLocaleString('vi-VN')} đ, trong đó quá hạn: ${overdueDebt.toLocaleString('vi-VN')} đ.`);
+  console.log(`Xong: ${users.length} tài khoản, ${products.length} sản phẩm, ${customers.length} khách, ${lots.length} lô, ${orders.length} đơn (${completed.length} hoàn tất), ${deliveries.length} chuyến giao, ${payments.length} phiếu thu (${payments.filter((p) => p.note).length} phiếu gạch nhiều đơn).`);
+  console.log(`Công nợ hiện tại: ${debt.toLocaleString('vi-VN')} đ, trong đó quá hạn: ${overdueDebt.toLocaleString('vi-VN')} đ (${Math.round((overdueDebt / debt) * 100)}%).`);
   console.log(`Đăng nhập demo: chu@ / ketoan@ / kinhdoanh@ / kho@phusa.test, mật khẩu ${DEMO_PASSWORD}`);
 }
 

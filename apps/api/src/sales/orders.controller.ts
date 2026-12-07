@@ -3,6 +3,7 @@ import { AuthUser } from '../auth/auth.types';
 import { CurrentUser, Roles } from '../auth/decorators';
 import { FulfillmentService } from './fulfillment.service';
 import { OrdersService } from './orders.service';
+import { PaymentsService } from './payments.service';
 import { CancelOrderDto, ConfirmOrderDto, CreateDeliveryDto, CreateOrderDto, CreatePaymentDto, OrderQuery } from './sales.dto';
 
 /**
@@ -15,6 +16,7 @@ export class OrdersController {
   constructor(
     private readonly orders: OrdersService,
     private readonly fulfillment: FulfillmentService,
+    private readonly payments: PaymentsService,
   ) {}
 
   // GET /api/orders?status=&customerId=&search=&from=&to=&page=
@@ -65,9 +67,11 @@ export class OrdersController {
   }
 
   // POST /api/orders/:id/payments  { amount, method, reference?, paidAt? }
+  // Lối tắt thu tiền cho đúng một đơn: tạo phiếu thu của khách, gạch toàn bộ vào đơn này.
   @Roles('ACCOUNTANT')
   @Post(':id/payments')
-  pay(@Param('id', ParseIntPipe) id: number, @Body() dto: CreatePaymentDto, @CurrentUser() user: AuthUser) {
-    return this.fulfillment.addPayment(id, dto, user.id);
+  async pay(@Param('id', ParseIntPipe) id: number, @Body() dto: CreatePaymentDto, @CurrentUser() user: AuthUser) {
+    const order = await this.orders.findCustomer(id);
+    return this.payments.create({ ...dto, customerId: order.customerId, allocations: [{ orderId: id, amount: dto.amount }] }, user.id);
   }
 }

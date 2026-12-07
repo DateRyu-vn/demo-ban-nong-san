@@ -20,6 +20,7 @@ function productBody(form: FormData) {
     starchPct: dec(form, 'starchPct'),
     moisturePct: dec(form, 'moisturePct'),
     listPricePerTon: num(form, 'listPricePerTon'),
+    vatRate: num(form, 'vatRate'),
     minStockKg: num(form, 'minStockKg'),
   };
 }

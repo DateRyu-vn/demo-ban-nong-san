@@ -35,6 +35,11 @@ export default async function CustomerDetail({ params }: { params: Promise<{ id:
             + Tạo đơn
           </Link>
         )}
+        {can(me, 'ACCOUNTANT') && Number(c.debt.currentDebt) > 0 && (
+          <Link className="btn ghost" href={`/quan-tri/thu-tien/moi?customerId=${c.id}`}>
+            Thu tiền
+          </Link>
+        )}
       </PageHead>
 
       <div className="grid grid-4" style={{ marginBottom: 18 }}>

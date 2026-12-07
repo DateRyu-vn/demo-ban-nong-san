@@ -2,6 +2,7 @@ import { PartialType } from '@nestjs/mapped-types';
 import { ProductCategory, SaleUnit } from '@prisma/client';
 import { Transform } from 'class-transformer';
 import {
+  IsIn,
   IsBoolean,
   IsEnum,
   IsInt,
@@ -13,6 +14,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
+import { VAT_RATES } from '../common/money';
 import { PageQuery } from '../common/pagination';
 
 export class CreateProductDto {
@@ -67,6 +69,11 @@ export class CreateProductDto {
   @Min(0)
   @Max(1_000_000_000)
   listPricePerTon: number;
+
+  // Thuế suất GTGT mặc định (%). Báo giá / đơn tạo sau sẽ chép giá trị này vào từng dòng.
+  @IsOptional()
+  @IsIn(VAT_RATES)
+  vatRate?: number;
 
   @IsOptional()
   @IsInt()

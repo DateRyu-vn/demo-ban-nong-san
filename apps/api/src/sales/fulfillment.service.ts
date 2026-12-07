@@ -1,19 +1,21 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { docCode } from '../common/codes';
 import { todayVN } from '../common/dates';
-import { lineAmount } from '../common/money';
+import { lineAmount, vatAmount } from '../common/money';
+import { LinePricingService } from './line-pricing.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { lockOrder, TX_OPTIONS } from './orders.service';
-import { CreateDeliveryDto, CreatePaymentDto } from './sales.dto';
+import { CreateDeliveryDto } from './sales.dto';
 import { StockReservationService } from './stock-reservation.service';
 
 // Cân thực tế được vượt khối lượng đặt tối đa 5% (cân dư); vượt hơn coi như nhập nhầm
 const OVER_DELIVERY_TOLERANCE = 0.05;
 
 /**
- * Sau khi đơn đã giữ hàng: giao hàng theo chuyến (phiếu cân) → hoàn tất (chốt tiền theo cân) → thu tiền.
+ * Sau khi đơn đã giữ hàng: giao hàng theo chuyến (phiếu cân) → hoàn tất (chốt tiền theo cân).
+ * Thu tiền nằm ở PaymentsService (phiếu thu theo khách, gạch nợ nhiều đơn).
  */
 @Injectable()
 export class FulfillmentService {
@@ -140,18 +142,21 @@ export class FulfillmentService {
 
       const releasedKg = await this.reservation.releaseForOrder(tx, order, 'Bỏ giữ phần chênh cân', userId);
 
-      let total = new Prisma.Decimal(full.shippingFee);
+      // Tính lại tiền hàng và thuế từng dòng theo số cân, với thuế suất đã chép vào dòng lúc tạo đơn
+      const lines = [];
       for (const item of full.items) {
         const amount = lineAmount(item.deliveredKg, item.pricePerTon);
-        total = total.plus(amount);
-        await tx.orderItem.update({ where: { id: item.id }, data: { lineAmount: amount } });
+        const vat = vatAmount(amount, item.vatRate);
+        lines.push({ lineAmount: amount, vatAmount: vat });
+        await tx.orderItem.update({ where: { id: item.id }, data: { lineAmount: amount, vatAmount: vat } });
       }
+      const totals = LinePricingService.totals(lines, full.shippingFee);
 
       const today = todayVN();
       const dueDate = new Date(today.getTime() + full.customer.paymentTermDays * 86_400_000);
       const updated = await tx.order.update({
         where: { id: orderId },
-        data: { status: 'COMPLETED', totalAmount: total, completedAt: new Date(), dueDate },
+        data: { status: 'COMPLETED', ...totals, completedAt: new Date(), dueDate },
       });
       await tx.auditLog.create({
         data: {
@@ -159,62 +164,10 @@ export class FulfillmentService {
           action: 'ORDER_COMPLETE',
           entityType: 'Order',
           entityId: String(orderId),
-          detail: { code: order.code, estimatedTotal: full.totalAmount.toString(), finalTotal: total.toString(), releasedKg },
+          detail: { code: order.code, estimatedTotal: full.totalAmount.toString(), finalTotal: totals.totalAmount.toString(), releasedKg },
         },
       });
       return updated;
-    }, TX_OPTIONS);
-  }
-
-  // ─────────── Thu tiền ───────────
-
-  /**
-   * Ghi nhận thanh toán (một phần hoặc đủ) cho đơn đã hoàn tất.
-   * Cộng paid_amount bằng MỘT câu UPDATE có điều kiện "không vượt tổng tiền":
-   * hai kế toán cùng nhập một khoản cho cùng đơn thì chỉ khoản nào còn hợp lệ mới được cộng.
-   * Phiếu thu và paid_amount ghi trong cùng transaction nên không bao giờ lệch nhau.
-   */
-  async addPayment(orderId: number, dto: CreatePaymentDto, userId: number) {
-    const paidAt = dto.paidAt ? new Date(dto.paidAt) : new Date();
-    if (paidAt.getTime() > Date.now() + 60_000) throw new BadRequestException('Ngày thanh toán không được ở tương lai');
-
-    return this.prisma.$transaction(async (tx) => {
-      const affected = await tx.$executeRaw`
-        UPDATE orders SET paid_amount = paid_amount + ${dto.amount}
-        WHERE id = ${orderId}
-          AND status = 'COMPLETED'
-          AND paid_amount + ${dto.amount} <= total_amount`;
-
-      if (affected === 0) {
-        // Tìm lý do để báo lỗi rõ ràng
-        const order = await tx.order.findUnique({ where: { id: orderId } });
-        if (!order) throw new NotFoundException('Không tìm thấy đơn hàng');
-        if (order.status !== 'COMPLETED') throw new ConflictException('Chỉ thu tiền cho đơn đã hoàn tất');
-        throw new ConflictException(
-          `Số tiền vượt số còn nợ của đơn (còn nợ ${order.totalAmount.minus(order.paidAmount).toString()} đ)`,
-        );
-      }
-
-      const order = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
-      const payment = await tx.payment.create({
-        data: {
-          code: `TMP-${randomUUID()}`,
-          customerId: order.customerId,
-          orderId,
-          amount: dto.amount,
-          method: dto.method,
-          reference: dto.reference,
-          paidAt,
-          note: dto.note,
-          createdById: userId,
-        },
-      });
-      const code = docCode('PT', paidAt, payment.id);
-      await tx.auditLog.create({
-        data: { userId, action: 'PAYMENT_CREATE', entityType: 'Order', entityId: String(orderId), detail: { code, orderCode: order.code, amount: dto.amount } },
-      });
-      const saved = await tx.payment.update({ where: { id: payment.id }, data: { code } });
-      return { ...saved, orderPaidAmount: order.paidAmount.toString(), orderOutstanding: order.totalAmount.minus(order.paidAmount).toString() };
     }, TX_OPTIONS);
   }
 }

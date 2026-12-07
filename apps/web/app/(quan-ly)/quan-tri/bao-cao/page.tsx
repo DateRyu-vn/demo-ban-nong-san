@@ -13,13 +13,22 @@ interface SalesRow {
   label: string;
   orderCount: number;
   quantityKg: number;
-  goodsAmount: string;
+  goodsAmount: string; // chưa thuế
+  vatAmount: string;
 }
 interface Sales {
   from: string;
   to: string;
   rows: SalesRow[];
-  totals: { orderCount: number; quantityKg: number; goodsAmount: string; shippingFee: string; revenue: string };
+  totals: {
+    orderCount: number;
+    quantityKg: number;
+    goodsAmount: string;
+    shippingFee: string;
+    revenue: string; // chưa thuế = tiền hàng + vận chuyển
+    vatAmount: string;
+    totalPayable: string; // gồm thuế
+  };
 }
 interface Debts {
   asOf: string;
@@ -179,13 +188,13 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           <div className="kpi-label">Sản lượng giao</div>
           <div className="kpi-value">{tons(t.quantityKg)}</div>
         </div>
-        <div className="kpi">
-          <div className="kpi-label">Doanh thu hàng</div>
-          <div className="kpi-value">{money(t.goodsAmount)}</div>
-        </div>
         <div className="kpi warn">
-          <div className="kpi-label">Tổng doanh thu (gồm {money(t.shippingFee)} vận chuyển)</div>
+          <div className="kpi-label">Doanh thu chưa thuế (gồm {money(t.shippingFee)} vận chuyển)</div>
           <div className="kpi-value">{money(t.revenue)}</div>
+        </div>
+        <div className="kpi">
+          <div className="kpi-label">Thuế GTGT · tổng thanh toán {money(t.totalPayable)}</div>
+          <div className="kpi-value">{money(t.vatAmount)}</div>
         </div>
       </div>
 
@@ -201,8 +210,9 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                   <th>{GROUP_LABEL[groupBy]}</th>
                   <th className="num">{groupBy === 'product' ? 'Số đơn có SP này' : 'Số đơn'}</th>
                   <th className="num">Sản lượng</th>
-                  <th className="num">Doanh thu hàng</th>
-                  <th style={{ width: '28%' }} />
+                  <th className="num">Doanh thu hàng (chưa thuế)</th>
+                  <th className="num">Thuế GTGT</th>
+                  <th style={{ width: '24%' }} />
                 </tr>
               </thead>
               <tbody>
@@ -215,6 +225,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                     <td className="num">{r.orderCount}</td>
                     <td className="num">{kg(r.quantityKg)}</td>
                     <td className="num">{money(r.goodsAmount)}</td>
+                    <td className="num">{money(r.vatAmount)}</td>
                     <td>
                       <Bar value={Number(r.goodsAmount)} max={maxAmount} />
                     </td>
@@ -228,6 +239,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                   <th className="num">{t.orderCount}</th>
                   <th className="num">{kg(t.quantityKg)}</th>
                   <th className="num">{money(t.goodsAmount)}</th>
+                  <th className="num">{money(t.vatAmount)}</th>
                   <th />
                 </tr>
               </tfoot>

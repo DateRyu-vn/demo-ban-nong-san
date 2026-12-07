@@ -81,7 +81,7 @@ export class OrdersService {
         quoteId: data.quoteId,
         deliveryAddress: data.deliveryAddress,
         shippingFee: data.shippingFee,
-        totalAmount: LinePricingService.total(data.lines, data.shippingFee),
+        ...LinePricingService.totals(data.lines, data.shippingFee),
         note: data.note,
         createdById: data.userId,
         items: {
@@ -90,6 +90,8 @@ export class OrdersService {
             quantityKg: l.quantityKg,
             pricePerTon: l.pricePerTon,
             lineAmount: l.lineAmount,
+            vatRate: l.vatRate,
+            vatAmount: l.vatAmount,
           })),
         },
       },
@@ -213,6 +215,14 @@ export class OrdersService {
     return { items, total, page: q.page, pageSize: q.pageSize };
   }
 
+  /** Khách của đơn (để thu tiền theo đơn) */
+  async findCustomer(id: number) {
+    const order = await this.prisma.order.findUnique({ where: { id }, select: { customerId: true, status: true } });
+    if (!order) throw new NotFoundException('Không tìm thấy đơn hàng');
+    if (order.status !== 'COMPLETED') throw new ConflictException('Chỉ thu tiền cho đơn đã hoàn tất');
+    return order;
+  }
+
   async detail(id: number) {
     const order = await this.prisma.order.findUnique({
       where: { id },
@@ -228,7 +238,11 @@ export class OrdersService {
           },
         },
         deliveries: { orderBy: { weighedAt: 'asc' }, include: { lines: { include: { lot: { select: { code: true } } } } } },
-        payments: { orderBy: { paidAt: 'asc' } },
+        // Các phiếu thu đã gạch vào đơn này (một phiếu thu có thể trả cho nhiều đơn)
+        paymentAllocations: {
+          orderBy: { payment: { paidAt: 'asc' } },
+          include: { payment: { select: { id: true, code: true, amount: true, method: true, reference: true, paidAt: true } } },
+        },
       },
     });
     if (!order) throw new NotFoundException('Không tìm thấy đơn hàng');

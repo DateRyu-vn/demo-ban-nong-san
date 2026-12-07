@@ -16,7 +16,7 @@ const validate = <T>(cls: new () => T, body: object): Promise<T> =>
 
 async function resetDb() {
   await prisma.$executeRawUnsafe(`
-    TRUNCATE app_settings, stock_adjustments, audit_logs, payments, delivery_lines, deliveries,
+    TRUNCATE app_settings, stock_adjustments, audit_logs, payment_allocations, payments, delivery_lines, deliveries,
              order_allocations, order_items, orders, quote_items, quotes, quote_requests,
              stock_movements, lots, price_list_items, customers, products, users
     RESTART IDENTITY CASCADE`);
@@ -33,10 +33,11 @@ async function resetDb() {
       code: 'DH-2612-0001',
       customerId: customer.id,
       status: 'COMPLETED',
+      subtotalAmount: 30_000_000,
       totalAmount: 30_000_000,
       paidAmount: 10_000_000,
       createdById: 1,
-      items: { create: { productId: 1, quantityKg: 5000, deliveredKg: 5000, pricePerTon: 6_000_000, lineAmount: 30_000_000 } },
+      items: { create: { productId: 1, quantityKg: 5000, deliveredKg: 5000, pricePerTon: 6_000_000, lineAmount: 30_000_000, vatRate: 0 } },
     },
   });
 }

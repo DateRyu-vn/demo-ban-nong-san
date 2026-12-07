@@ -1,6 +1,6 @@
 # Nông sản Phù Sa – demo quản lý bán sỉ nông sản
 
-Ứng dụng demo quản lý bán sỉ cám gạo, tấm, gạo: sản phẩm và chỉ tiêu chất lượng, bảng giá theo nhóm khách, kho theo lô, báo giá → đơn hàng → giao và cân → thanh toán, công nợ.
+Ứng dụng demo quản lý bán sỉ cám gạo, tấm, gạo: sản phẩm và chỉ tiêu chất lượng, bảng giá theo nhóm khách, kho theo lô, báo giá → đơn hàng (có VAT) → giao và cân → thu tiền gạch nợ nhiều đơn, công nợ.
 
 > **"Nông sản Phù Sa" là công ty giả. Toàn bộ dữ liệu là dữ liệu giả sinh bằng seed.**
 
@@ -90,7 +90,8 @@ Mở http://localhost:5101/dang-nhap, đăng nhập bằng một tài khoản de
 |---|---|
 | `/quan-tri` | Tổng quan: yêu cầu báo giá mới, đơn chờ xác nhận / đang giao, phiếu kiểm kê chờ duyệt, công nợ (tổng, quá hạn, sắp đến hạn), tồn thấp |
 | `/quan-tri/bao-gia` | Yêu cầu từ web → lập báo giá (nhiều dòng, giá gợi ý theo nhóm khách) → gửi → khách đồng ý thì tạo đơn |
-| `/quan-tri/don-hang` | Tạo đơn, xác nhận (kiểm hạn mức, Chủ có thể duyệt vượt), huỷ, phiếu giao kiêm cân xe, hoàn tất, thu tiền |
+| `/quan-tri/don-hang` | Tạo đơn, xác nhận (kiểm hạn mức, Chủ có thể duyệt vượt), huỷ, phiếu giao kiêm cân xe, hoàn tất, thu tiền cho đơn; tiền hàng, VAT từng dòng, tổng thanh toán |
+| `/quan-tri/thu-tien` | Phiếu thu theo khách: chọn khách → nhập số tiền → xem đề xuất gạch nợ FIFO (đơn hạn trả sớm nhất trước) hoặc tự nhập → lưu (Kế toán, Chủ) |
 | `/quan-tri/khach-hang` | Danh sách kèm công nợ, chi tiết, thêm / sửa, hạn mức (Chủ) |
 | `/quan-tri/san-pham` | Bảng giá hiện hành theo nhóm khách, thêm / sửa sản phẩm, đổi giá có ngày hiệu lực (Chủ) |
 | `/quan-tri/kho`, `/kho/lo`, `/kho/kiem-ke`, `/kho/lich-su` | Tồn theo sản phẩm, lô (FIFO, truy xuất đã giao cho ai), nhập lô, kiểm kê và duyệt, lịch sử kho |
@@ -158,7 +159,10 @@ Tiền trả về dạng **chuỗi** (vd `"7200000"`) để không mất chính 
 | `POST /api/orders/:id/cancel` `{ reason }` | Huỷ, trả lại hàng đã giữ | Kinh doanh |
 | `POST /api/orders/:id/deliveries` | Phiếu giao kiêm phiếu cân (biển số, cân cả xe, xe rỗng, chia theo dòng) | Kho |
 | `POST /api/orders/:id/complete` | Hoàn tất: chốt tiền theo cân, đặt hạn trả | Kho |
-| `POST /api/orders/:id/payments` | Thu tiền một phần / đủ | Kế toán |
+| `POST /api/orders/:id/payments` | Thu tiền cho một đơn (lối tắt: phiếu thu có một dòng gạch nợ) | Kế toán |
+| `GET /api/payments/suggest?customerId=&amount=` | Đơn còn nợ của khách + đề xuất gạch nợ FIFO (chỉ xem) | Kế toán |
+| `POST /api/payments` | Phiếu thu theo khách `{ customerId, amount, method, allocations? }`: không gửi `allocations` thì tự gạch FIFO; thu vượt tổng nợ bị từ chối | Kế toán |
+| `GET /api/payments?customerId=`, `GET /api/payments/:id` | Danh sách, chi tiết phiếu thu kèm các đơn được gạch | Kế toán |
 | `GET /api/reports/sales?from=&to=&groupBy=day\|month\|customer\|product` | Sản lượng, doanh thu theo nhóm + dòng tổng (mặc định đầu tháng đến hôm nay, tối đa 2 năm) | Kế toán |
 | `GET /api/reports/debts?dueSoonDays=7` | Công nợ theo tuổi nợ từng khách + đơn quá hạn / sắp đến hạn | Kế toán |
 | `GET /api/reports/low-stock` | Sản phẩm tồn "có thể bán" dưới mức tối thiểu | Kế toán |
@@ -169,8 +173,8 @@ Chủ dùng được mọi API.
 Quy ước số liệu báo cáo (để mọi báo cáo khớp nhau, viết ở đầu [`reports.service.ts`](apps/api/src/reports/reports.service.ts)):
 
 - Doanh thu, sản lượng ghi nhận khi đơn **hoàn tất**, theo ngày giờ Việt Nam (đơn xong lúc 00:30 ngày 1/12 thuộc tháng 12).
-- Sản lượng = số kg giao thực tế theo cân; doanh thu hàng = tổng tiền dòng; phí vận chuyển tách riêng.
-- Công nợ = tổng tiền − đã trả của đơn hoàn tất, cùng công thức với trang khách hàng. Tuổi nợ: chưa đến hạn, đến hạn trong N ngày, quá hạn 1–30, 31–60, trên 60 ngày.
+- Sản lượng = số kg giao thực tế theo cân; doanh thu hàng = tổng tiền dòng **chưa thuế**; thuế GTGT và phí vận chuyển tách riêng. Tổng thanh toán = tiền hàng + thuế + vận chuyển.
+- Công nợ = tổng tiền (gồm thuế) − đã trả của đơn hoàn tất, cùng công thức với trang khách hàng. Tuổi nợ: chưa đến hạn, đến hạn trong N ngày, quá hạn 1–30, 31–60, trên 60 ngày.
 - Theo sản phẩm, một đơn có nhiều sản phẩm được đếm ở nhiều dòng, nên cột số đơn không cộng dồn.
 - Excel ghi tiền và kg dạng **số** (không phải chữ), dòng tổng là công thức `SUM` để kế toán tự lọc, sửa, vẽ biểu đồ.
 - Các kiểu nhóm là đoạn SQL cố định trong code, không ghép chuỗi người dùng gửi lên.
@@ -268,7 +272,7 @@ Chạy thử cả cụm trên máy mình (không HTTPS): tạo một file env v�
 | `npm run neon:seed` | Cập nhật cấu trúc và nạp lại dữ liệu demo lên **Neon** (dùng `DATABASE_URL_UNPOOLED`; xoá dữ liệu cũ trên Neon) |
 | `npm run db:studio -w apps/api` | Mở Prisma Studio để xem dữ liệu |
 | `npm test` | Kiểm thử đơn vị API (Jest, không cần CSDL) |
-| `npm run test:int` | Kiểm thử tích hợp trên PostgreSQL thật (CSDL `nongsan_phusa_test`), gồm bài **20 yêu cầu tranh 5 tấn**, API công khai, báo cáo, giới hạn số lần thử |
+| `npm run test:int` | Kiểm thử tích hợp trên PostgreSQL thật (CSDL `nongsan_phusa_test`), gồm bài **20 yêu cầu tranh 5 tấn**, VAT, gạch nợ nhiều đơn và **hai phiếu thu cùng lúc**, API công khai, báo cáo, giới hạn số lần thử |
 
 ## Cấu trúc thư mục
 

@@ -14,6 +14,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
         { href: '/quan-tri/bao-gia', label: 'Báo giá' },
         { href: '/quan-tri/don-hang', label: 'Đơn hàng' },
         { href: '/quan-tri/khach-hang', label: 'Khách hàng' },
+        ...(can(me, 'ACCOUNTANT') ? [{ href: '/quan-tri/thu-tien', label: 'Thu tiền' }] : []),
       ],
     },
     {

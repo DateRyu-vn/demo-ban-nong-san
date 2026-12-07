@@ -403,8 +403,10 @@ textarea:focus {
   outline: 2px solid var(--gold-200);
   border-color: var(--gold-500);
 }
-input[type='checkbox'] {
+input[type='checkbox'],
+input[type='radio'] {
   width: auto;
+  flex: none;
 }
 .check {
   display: flex;

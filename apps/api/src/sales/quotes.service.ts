@@ -61,7 +61,7 @@ export class QuotesService {
           validUntil,
           deliveryAddress: dto.deliveryAddress ?? [customer.address, customer.province].filter(Boolean).join(', '),
           shippingFee,
-          totalAmount: LinePricingService.total(lines, shippingFee),
+          ...LinePricingService.totals(lines, shippingFee),
           note: dto.note,
           createdById: userId,
           items: { create: lines },
@@ -126,6 +126,8 @@ export class QuotesService {
           quantityKg: i.quantityKg,
           pricePerTon: i.pricePerTon,
           lineAmount: i.lineAmount,
+          vatRate: i.vatRate, // giữ thuế suất của báo giá (khách đã đồng ý con số này)
+          vatAmount: i.vatAmount,
         })),
         userId,
       });

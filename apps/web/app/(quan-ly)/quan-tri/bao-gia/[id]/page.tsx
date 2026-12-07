@@ -14,12 +14,14 @@ interface QuoteDetail {
   status: string;
   validUntil: string;
   deliveryAddress: string | null;
+  subtotalAmount: string;
+  vatAmount: string;
   shippingFee: string;
   totalAmount: string;
   note: string | null;
   createdAt: string;
   customer: { id: number; code: string; name: string; priceGroup: string };
-  items: { id: number; quantityKg: number; pricePerTon: string; lineAmount: string; product: { code: string; name: string } }[];
+  items: { id: number; quantityKg: number; pricePerTon: string; lineAmount: string; vatRate: number; vatAmount: string; product: { code: string; name: string } }[];
   order: { id: number; code: string; status: string } | null;
   createdBy: { fullName: string };
 }
@@ -82,6 +84,7 @@ export default async function QuoteDetailPage({ params }: { params: Promise<{ id
               <th className="num">Khối lượng</th>
               <th className="num">Giá / tấn</th>
               <th className="num">Thành tiền</th>
+              <th className="num">VAT</th>
             </tr>
           </thead>
           <tbody>
@@ -91,21 +94,28 @@ export default async function QuoteDetailPage({ params }: { params: Promise<{ id
                 <td className="num">{kg(i.quantityKg)}</td>
                 <td className="num">{money(i.pricePerTon)}</td>
                 <td className="num">{money(i.lineAmount)}</td>
+                <td className="num">
+                  {money(i.vatAmount)}
+                  <div className="muted small">{i.vatRate}%</div>
+                </td>
               </tr>
             ))}
-            <tr>
-              <td colSpan={3}>Phí vận chuyển</td>
-              <td className="num">{money(q.shippingFee)}</td>
-            </tr>
-            <tr>
-              <td colSpan={3}>
-                <b>Tổng cộng</b>
-              </td>
-              <td className="num">
-                <b>{money(q.totalAmount)}</b>
-              </td>
-            </tr>
           </tbody>
+          <tfoot>
+            <tr>
+              <th colSpan={3}>Tiền hàng chưa thuế · thuế GTGT</th>
+              <th className="num">{money(q.subtotalAmount)}</th>
+              <th className="num">{money(q.vatAmount)}</th>
+            </tr>
+            <tr>
+              <th colSpan={4}>Phí vận chuyển (không tính thuế)</th>
+              <th className="num">{money(q.shippingFee)}</th>
+            </tr>
+            <tr>
+              <th colSpan={4}>Tổng cộng (gồm VAT)</th>
+              <th className="num">{money(q.totalAmount)}</th>
+            </tr>
+          </tfoot>
         </table>
       </div>
     </>
