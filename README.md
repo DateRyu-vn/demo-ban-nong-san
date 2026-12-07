@@ -14,6 +14,7 @@ Dữ liệu tự đưa về ban đầu lúc 3 giờ sáng mỗi ngày. API chạ
   - `apps/web`: Next.js 15 + React 19, cổng **5101**
 - PostgreSQL 16 trong Docker, cổng **5544**
 - Thiết kế CSDL: [`docs/csdl.md`](docs/csdl.md)
+- Kịch bản demo 5 phút + hỏi đáp kỹ thuật: [`docs/kich-ban-demo.md`](docs/kich-ban-demo.md)
 
 ## Yêu cầu
 
