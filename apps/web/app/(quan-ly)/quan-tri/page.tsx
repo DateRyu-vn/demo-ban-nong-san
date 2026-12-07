@@ -70,9 +70,9 @@ export default async function Dashboard() {
           <div className="kpi-label">Phiếu kiểm kê chờ duyệt</div>
           <div className="kpi-value">{adjustments.total}</div>
         </Link>
-        <Link href="/quan-tri/khach-hang" className="kpi">
-          <div className="kpi-label">Tổng công nợ</div>
-          <div className="kpi-value">{money(sum((c) => c.debt.currentDebt))}</div>
+        <Link href="/quan-tri/kho" className="kpi danger">
+          <div className="kpi-label">Sản phẩm tồn thấp</div>
+          <div className="kpi-value">{low.length}</div>
         </Link>
         <Link href="/quan-tri/khach-hang" className="kpi danger">
           <div className="kpi-label">Công nợ quá hạn</div>
@@ -82,9 +82,9 @@ export default async function Dashboard() {
           <div className="kpi-label">Đến hạn trong 7 ngày</div>
           <div className="kpi-value">{money(sum((c) => c.debt.dueSoonDebt))}</div>
         </Link>
-        <Link href="/quan-tri/kho" className="kpi danger">
-          <div className="kpi-label">Sản phẩm tồn thấp</div>
-          <div className="kpi-value">{low.length}</div>
+        <Link href="/quan-tri/khach-hang" className="kpi">
+          <div className="kpi-label">Tổng công nợ</div>
+          <div className="kpi-value">{money(sum((c) => c.debt.currentDebt))}</div>
         </Link>
       </div>
 
