@@ -1,4 +1,4 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Req } from '@nestjs/common';
 import { Public } from './auth/decorators';
 import { PrismaService } from './prisma/prisma.service';
 
@@ -25,5 +25,19 @@ export class HealthController {
   @Get('live')
   live() {
     return { status: 'ok' };
+  }
+
+  // GET /api/health/ip: API đang nhìn thấy IP nào của người gọi, và chuỗi proxy đi qua.
+  // Dùng để chọn đúng TRUST_PROXY khi chạy sau proxy (Render đi qua Cloudflare): req.ip phải là IP thật của bạn.
+  // Chỉ trả về IP của chính người gọi và các proxy, không lộ gì của người khác.
+  @Public()
+  @Get('ip')
+  ip(@Req() req: { ip?: string; headers: Record<string, string | string[] | undefined> }) {
+    return {
+      ip: req.ip,
+      forwardedFor: req.headers['x-forwarded-for'] ?? null,
+      cfConnectingIp: req.headers['cf-connecting-ip'] ?? null,
+      trustProxy: process.env.TRUST_PROXY ?? null,
+    };
   }
 }
